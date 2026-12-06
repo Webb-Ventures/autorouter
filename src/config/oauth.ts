@@ -19,6 +19,7 @@ import type {
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { homeDir } from "../util/paths.ts";
 import { describeNetworkError } from "../util/net.ts";
+import { RESERVED_AUTHORIZE_PARAMS } from "./types.ts";
 import type { OAuthSettings } from "./types.ts";
 
 /**
@@ -226,6 +227,35 @@ export async function discoverServerInfo(
 }
 
 /**
+ * Parameters a provider needs on the authorize request before it will issue a
+ * refresh token, keyed by authorization host.
+ *
+ * Google ignores the `offline_access` scope the SDK keys off: it returns a
+ * refresh token only for `access_type=offline`, and on a repeat consent only
+ * with `prompt=consent` as well. Without both the grant is an access token that
+ * dies in an hour with nothing to renew it.
+ */
+const PROVIDER_AUTHORIZE_PARAMS: Record<string, Record<string, string>> = {
+  "accounts.google.com": { access_type: "offline", prompt: "consent" },
+};
+
+/**
+ * Adds the provider defaults and the entry's `oauth.authorizationParams` to an
+ * authorize URL. The config wins over a default and over what the SDK put
+ * there, except for the parameters the flow owns, which are never replaced.
+ */
+export function withAuthorizationParams(url: URL, settings: OAuthSettings | undefined): URL {
+  const out = new URL(url);
+  for (const [name, value] of Object.entries(PROVIDER_AUTHORIZE_PARAMS[out.hostname] ?? {})) {
+    if (!out.searchParams.has(name)) out.searchParams.set(name, value);
+  }
+  for (const [name, value] of Object.entries(settings?.authorizationParams ?? {})) {
+    if (!RESERVED_AUTHORIZE_PARAMS.has(name.toLowerCase())) out.searchParams.set(name, value);
+  }
+  return out;
+}
+
+/**
  * The SDK-facing provider. `onRedirect` is what distinguishes the two modes:
  * during `autorouter login` it opens a browser, and during a normal connection
  * it throws, because a background reindex must never silently hang waiting for
@@ -348,7 +378,7 @@ export class FileTokenStore implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
-    await this.onRedirect(url);
+    await this.onRedirect(withAuthorizationParams(url, this.settings));
   }
 
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
