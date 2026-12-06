@@ -722,6 +722,15 @@ came from — its own config, a harness config, a plugin, or a repo's `.mcp.json
 | `callbackPort` | The loopback port for the redirect, to match a redirect URI you registered. `--port` overrides it for one run. |
 | `authServerMetadataUrl` | Authorization server metadata to use instead of the discovery chain. Must be `https://`. Its `scopes_supported` replaces what the server advertises. |
 | `scopes` | Pins what a login requests, as one space-separated string. |
+| `authorizationParams` | Extra query parameters for the authorize request, e.g. `{ "access_type": "offline" }`. Not a Claude Code field. The parameters the flow owns (`client_id`, `redirect_uri`, `state`, `scope`, `resource`, `response_type`, the PKCE pair) cannot be set here. |
+
+Google issues a refresh token only when the authorize request carries
+`access_type=offline`, and on a repeat consent only with `prompt=consent` too,
+so the router adds both whenever the authorization endpoint is
+`accounts.google.com`. Without them the grant expires in an hour and has to be
+obtained again by hand. `authorizationParams` overrides either one. A grant
+made before this needs one `autorouter login <server> --force` to pick up a
+refresh token.
 
 With a `clientId` in the entry, `autorouter login gmail` needs no flags, and
 background connections refresh with the same client. The configured client
