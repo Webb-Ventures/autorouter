@@ -16,7 +16,29 @@ export type OAuthSettings = {
   authServerMetadataUrl?: string;
   /** Space-separated scopes to request, overriding whatever is advertised. */
   scopes?: string;
+  /**
+   * Extra query parameters for the authorize request, e.g. Google's
+   * `access_type=offline`. Not something Claude Code reads; the parameters the
+   * flow itself owns (see RESERVED_AUTHORIZE_PARAMS) are never taken from here.
+   */
+  authorizationParams?: Record<string, string>;
 };
+
+/**
+ * Authorize-request parameters that belong to the flow. Letting a config set
+ * them would let it redirect the code elsewhere, drop PKCE or the state check,
+ * or widen the grant past what `login` reported asking for.
+ */
+export const RESERVED_AUTHORIZE_PARAMS: ReadonlySet<string> = new Set([
+  "response_type",
+  "client_id",
+  "redirect_uri",
+  "state",
+  "code_challenge",
+  "code_challenge_method",
+  "scope",
+  "resource",
+]);
 
 /** How a downstream MCP server is launched or reached. */
 export type ServerSpec =

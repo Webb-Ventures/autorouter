@@ -1,3 +1,4 @@
+import { RESERVED_AUTHORIZE_PARAMS } from "../types.ts";
 import type { OAuthSettings, ServerEntry, ServerSpec } from "../types.ts";
 import { absPath } from "../../util/paths.ts";
 
@@ -25,6 +26,7 @@ export type RawServer = {
     callbackPort?: unknown;
     authServerMetadataUrl?: unknown;
     scopes?: unknown;
+    authorizationParams?: unknown;
   };
 };
 
@@ -140,6 +142,20 @@ export function oauthSettings(raw: RawServer["oauth"]): OAuthSettings | undefine
     .split(/[\s,]+/)
     .filter(Boolean);
   if (scopes.length) out.scopes = [...new Set(scopes)].join(" ");
+
+  // Values are query-string text, so a number or boolean written as JSON means
+  // its spelling. Reserved names are dropped here rather than at use, so
+  // nothing downstream ever holds a block that claims to set them.
+  if (raw.authorizationParams && typeof raw.authorizationParams === "object" && !Array.isArray(raw.authorizationParams)) {
+    const params: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw.authorizationParams)) {
+      const name = key.trim();
+      if (!name || RESERVED_AUTHORIZE_PARAMS.has(name.toLowerCase())) continue;
+      const v = typeof value === "number" || typeof value === "boolean" ? String(value) : text(value);
+      if (v) params[name] = v;
+    }
+    if (Object.keys(params).length) out.authorizationParams = params;
+  }
 
   return Object.keys(out).length ? out : undefined;
 }

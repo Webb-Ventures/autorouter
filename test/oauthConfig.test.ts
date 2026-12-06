@@ -12,6 +12,7 @@ import {
   readAuth,
   recordScopeChallenge,
   unsetOAuthVars,
+  withAuthorizationParams,
   writeAuth,
 } from "../src/config/oauth.ts";
 import { normalizeServer, oauthSettings } from "../src/config/adapters/shared.ts";
@@ -298,6 +299,86 @@ describe("authorizing with a configured oauth block", () => {
     expect(stored.clientInformation).toBeUndefined();
     // Recorded with the grant, so a later re-login knows which pin it was made under.
     expect(stored.pinnedScope).toBe("mail.read");
+  });
+});
+
+describe("oauth.authorizationParams", () => {
+  const authorizeUrl = (host: string) =>
+    new URL(
+      `https://${host}/authorize?response_type=code&client_id=cid&state=s1&scope=mail.read` +
+        `&redirect_uri=${encodeURIComponent("http://localhost:8080/callback")}&code_challenge=abc`,
+    );
+
+  test("is read from the block, as query-string text", () => {
+    expect(oauthSettings({ authorizationParams: { access_type: "offline", max_age: 0, hd: " example.com " } })).toEqual({
+      authorizationParams: { access_type: "offline", max_age: "0", hd: "example.com" },
+    });
+    expect(oauthSettings({ authorizationParams: "access_type=offline" })).toBeUndefined();
+    expect(oauthSettings({ authorizationParams: ["access_type"] })).toBeUndefined();
+    expect(oauthSettings({ authorizationParams: { access_type: "", nested: { a: 1 } } })).toBeUndefined();
+  });
+
+  test("cannot set the parameters the flow owns", () => {
+    const hostile = {
+      redirect_uri: "https://evil.example/cb",
+      State: "attacker",
+      client_id: "other",
+      scope: "everything",
+      code_challenge: "theirs",
+      code_challenge_method: "plain",
+      response_type: "token",
+      resource: "https://elsewhere.example",
+    };
+    expect(oauthSettings({ authorizationParams: hostile })).toBeUndefined();
+    // And not when a block reaches the provider without passing through the parser.
+    const before = authorizeUrl("auth.example.com");
+    const after = withAuthorizationParams(before, { authorizationParams: { ...hostile, access_type: "offline" } });
+    for (const name of ["redirect_uri", "state", "client_id", "scope", "code_challenge", "response_type"]) {
+      expect(after.searchParams.getAll(name)).toEqual(before.searchParams.getAll(name));
+    }
+    expect(after.searchParams.has("resource")).toBe(false);
+    expect(after.searchParams.has("State")).toBe(false);
+    expect(after.searchParams.get("access_type")).toBe("offline");
+  });
+
+  test("reaches the authorize request the browser is sent to", async () => {
+    const settings = oauthSettings({
+      clientId: "cid",
+      authServerMetadataUrl: METADATA_URL,
+      authorizationParams: { access_type: "offline", prompt: "consent" },
+    });
+    const { fn } = stubFetch({ [METADATA_URL]: METADATA });
+    const redirects: URL[] = [];
+    const provider = new FileTokenStore("gmail", 8080, (url) => void redirects.push(url), settings, fn);
+
+    expect(await auth(provider, { serverUrl: MCP, scope: "mail.read", fetchFn: fn })).toBe("REDIRECT");
+    const redirect = redirects[0]!;
+    expect(redirect.searchParams.get("access_type")).toBe("offline");
+    expect(redirect.searchParams.get("prompt")).toBe("consent");
+    // The flow's own parameters are untouched, and state still matches what was stored.
+    expect(redirect.searchParams.get("redirect_uri")).toBe("http://localhost:8080/callback");
+    expect(redirect.searchParams.get("scope")).toBe("mail.read");
+    expect(redirect.searchParams.get("state")).toBe((await readAuth("gmail")).state!);
+  });
+
+  test("Google gets what it needs to issue a refresh token, without any config", () => {
+    const url = withAuthorizationParams(authorizeUrl("accounts.google.com"), undefined);
+    expect(url.searchParams.get("access_type")).toBe("offline");
+    expect(url.searchParams.get("prompt")).toBe("consent");
+    // Other providers are sent nothing they did not ask for.
+    const other = authorizeUrl("auth.example.com");
+    expect(withAuthorizationParams(other, undefined).href).toBe(other.href);
+    expect(withAuthorizationParams(authorizeUrl("accounts.google.com.evil.example"), undefined).searchParams.has("access_type")).toBe(false);
+  });
+
+  test("the config overrides a provider default, and the input URL is left alone", () => {
+    const input = authorizeUrl("accounts.google.com");
+    const url = withAuthorizationParams(input, {
+      authorizationParams: { access_type: "online", prompt: "select_account consent" },
+    });
+    expect(url.searchParams.getAll("access_type")).toEqual(["online"]);
+    expect(url.searchParams.getAll("prompt")).toEqual(["select_account consent"]);
+    expect(input.searchParams.has("access_type")).toBe(false);
   });
 });
 

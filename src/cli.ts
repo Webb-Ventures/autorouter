@@ -106,7 +106,8 @@ Options
   --client-secret S  login: its secret, if it is a confidential client
                  Both, with the callback port and scopes, can live in the
                  server entry instead: "oauth": { "clientId", "clientSecret",
-                 "callbackPort", "authServerMetadataUrl", "scopes" }
+                 "callbackPort", "authServerMetadataUrl", "scopes",
+                 "authorizationParams" }
   --read-only    login: request only the scopes that cannot mutate anything
   --all-scopes   login: request everything the server advertises, dropping
                  any narrowing the previous grant carried

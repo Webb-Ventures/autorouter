@@ -6,8 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `oauth.authorizationParams` in an http server entry adds query parameters to
+  the authorize request. The parameters the flow owns (`client_id`,
+  `redirect_uri`, `state`, `scope`, `resource`, `response_type` and the PKCE
+  pair) are ignored there.
+
 ### Fixed
 
+- A Google grant (Gmail, Calendar, Drive) no longer has to be re-authorized
+  every hour. Google returns a refresh token only for `access_type=offline`,
+  plus `prompt=consent` on a repeat consent, and `login` sent neither, so the
+  stored grant was a bare one-hour access token. Both are now added when the
+  authorization endpoint is `accounts.google.com`. Run
+  `autorouter login <server> --force` once to replace an existing grant.
 - `login --read-only` no longer grants Gmail's full-access scopes. Google's
   scopes are URLs with no word like "write" in them, so 15 of the Gmail MCP
   server's 20 were classed as read — `https://mail.google.com/` (the whole
