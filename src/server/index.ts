@@ -10,7 +10,7 @@ import {
   type GetPromptResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Router, parseCapabilityId } from "../router.ts";
+import { Router, parseCapabilityId, type Inventory } from "../router.ts";
 import { profileClient, type ClientProfile } from "./clientProfile.ts";
 import { renderCapability, renderRouteResult } from "./render.ts";
 import type { Capability, CapabilityKind } from "../catalog/types.ts";
@@ -39,8 +39,18 @@ const VERSION = "0.1.0";
  * promoted", which was never what lazy mode did — it promotes after the first
  * successful call — and is simply false under "eager" or "off". The model plans
  * around this text, so it has to describe the real behaviour.
+ *
+ * It also has to say what is behind the router and when to search. "Search
+ * before deciding something can't be done" was the whole trigger, and it never
+ * fired: a model asked about its Linear issues does not conclude the task is
+ * impossible, it reaches for a shell command or a web fetch, or says it has no
+ * Linear access. Naming the servers and skills is what lets it connect the
+ * request to the router.
  */
-export function instructionsFor(activation: RouterConfig["activation"]): string {
+export function instructionsFor(
+  activation: RouterConfig["activation"],
+  inventory: Inventory = { servers: "", skills: "" },
+): string {
   const promotion =
     activation === "lazy"
       ? " After its first successful call a tool joins your tool list (where supported)."
@@ -49,7 +59,20 @@ export function instructionsFor(activation: RouterConfig["activation"]): string 
         : "";
   // Claude Code defers tool schemas but injects this text into every request,
   // so it carries only what the model needs before it has loaded any tool.
-  return `Most tools, skills and MCP servers are behind find_capabilities: search it by goal before deciding something can't be done. Run a hit with call_capability.${promotion} describe_capability returns a full schema, or a skill's instructions; reading them is how a skill runs.`;
+  const named = [
+    inventory.servers ? `- involves one of these servers or plugins: ${inventory.servers}` : "",
+    inventory.skills ? `- matches one of these skills: ${inventory.skills}` : "",
+  ].filter(Boolean);
+  return [
+    "The tools, skills and MCP servers missing from your tool list are behind find_capabilities, and nothing else lists them. A task that seems to need access you lack usually just needs a search here.",
+    "",
+    'Call find_capabilities first, with the goal in plain words (for example "open issues assigned to me"), when a task:',
+    ...named,
+    `- touches any ${named.length ? "other " : ""}outside system or specialised workflow, such as an issue tracker, database, browser, email, calendar, cloud deploy or document format.`,
+    "Do this before falling back to a shell command or a web fetch, and before telling the user something can't be done.",
+    "",
+    `Run a hit with call_capability.${promotion} describe_capability returns a full schema, or a skill's instructions; reading them is how a skill runs.`,
+  ].join("\n");
 }
 
 export async function serve(opts: { cwd?: string } = {}): Promise<void> {
@@ -68,7 +91,10 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
         // surface every MCP prompt as /mcp__<server>__<name>.
         prompts: { listChanged: true },
       },
-      instructions: instructionsFor(router.resolved.config.activation),
+      // Built from the catalog as it stands at startup; the host reads this
+      // once, so a server added mid-session shows up in find_capabilities'
+      // description (re-listed on change) rather than here.
+      instructions: instructionsFor(router.resolved.config.activation, router.inventory()),
     },
   );
 
@@ -318,6 +344,15 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
   });
 }
 
+/** find_capabilities' description: what it searches, when to reach for it, and what is behind it. */
+export function findDescription(inventory: Inventory): string {
+  const lists = [
+    inventory.servers ? ` Servers: ${inventory.servers}.` : "",
+    inventory.skills ? ` Skills: ${inventory.skills}.` : "",
+  ].join("");
+  return `Search every tool, skill and command behind the router by goal; returns only what fits. Call it first for any task involving an outside system or specialised workflow, before a shell workaround or saying you lack access.${lists}`;
+}
+
 function routerTools(
   router: Router,
   profile: ClientProfile | null,
@@ -327,9 +362,10 @@ function routerTools(
   const tools: Tool[] = [
     {
       name: "find_capabilities",
-      // The server names stay: they are what lets a host's own tool search
-      // match "supabase" to this tool.
-      description: `Search all tools, skills and commands by goal; returns only what fits. Servers: ${router.inventory()}.`,
+      // The names stay: they are what lets a host's own tool search match
+      // "supabase" or "docx" to this tool, and on a host that loads every
+      // description up front they are how the model learns what is here.
+      description: findDescription(router.inventory()),
       inputSchema: {
         type: "object",
         properties: {

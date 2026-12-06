@@ -283,10 +283,14 @@ export class Router {
     return `${servers.size} providers · ${parts.join(" · ")}${domains ? ` · ${domains}` : ""}`;
   }
 
-  /** The catalog's server names, for find_capabilities' description. */
-  inventory(): string {
-    const servers = [...new Set(this.catalog.capabilities.map((c) => c.server).filter(Boolean))];
-    return servers.length > 12 ? `${servers.slice(0, 12).join(", ")} +${servers.length - 12} more` : servers.join(", ");
+  /**
+   * The names the model is told to search for: every server and plugin, and
+   * every skill. Without them it has no way to connect "check my Linear
+   * issues" or "make a .docx" to the router, and works around it instead.
+   * Clipped, because the host repeats this text on every request.
+   */
+  inventory(): Inventory {
+    return inventoryOf(this.catalog.capabilities);
   }
 
   /** Total tokens the catalog would cost if every capability were exposed. */
@@ -478,4 +482,69 @@ export function parseCapabilityId(id: string): { prefix: string; server?: string
   const slash = rest.indexOf("/");
   if (slash === -1) return { prefix, name: rest };
   return { prefix, server: rest.slice(0, slash), name: rest.slice(slash + 1) };
+}
+
+/** Server and skill names, each a comma-separated list or "" when there are none. */
+export type Inventory = { servers: string; skills: string };
+
+export function inventoryOf(capabilities: Capability[]): Inventory {
+  // A plugin's server is catalogued as "plugin:server"; the plugin's name is
+  // the word a request would use, and is usually listed already.
+  const servers = capabilities
+    .map((c) => c.server?.split(":")[0])
+    .filter((s): s is string => Boolean(s));
+  const skills = capabilities.filter((c) => c.kind === "skill").map((c) => c.name);
+  return {
+    servers: clip(servers.map((label) => ({ label, count: 1 })), 320),
+    skills: clip(families(skills), 480),
+  };
+}
+
+type Entry = { label: string; count: number };
+
+/**
+ * Skill names with large families folded into one entry: five skills called
+ * cloudflare-something become "cloudflare*". A big library otherwise spends
+ * the whole budget on whichever family sorts first.
+ */
+function families(names: string[]): Entry[] {
+  const distinct = [...new Set(names)];
+  const head = (name: string) => name.split(/[-_:]/)[0]!;
+  const sizes = new Map<string, number>();
+  for (const name of distinct) sizes.set(head(name), (sizes.get(head(name)) ?? 0) + 1);
+  const out: Entry[] = [];
+  const folded = new Set<string>();
+  for (const name of distinct) {
+    const h = head(name);
+    const size = sizes.get(h)!;
+    if (size < 3) out.push({ label: name, count: 1 });
+    else if (!folded.has(h)) {
+      folded.add(h);
+      out.push({ label: `${h}*`, count: size });
+    }
+  }
+  return out;
+}
+
+/** Distinct names in catalog order, up to `maxChars`, then "+N more". */
+export function clipNames(names: string[], maxChars: number): string {
+  return clip(names.map((label) => ({ label, count: 1 })), maxChars);
+}
+
+function clip(entries: Entry[], maxChars: number): string {
+  const seen = new Set<string>();
+  const distinct = entries.filter((e) => !seen.has(e.label) && seen.add(e.label));
+  const kept: string[] = [];
+  let used = 0;
+  let rest = 0;
+  for (const entry of distinct) {
+    // The first entry is always kept, so a list is never just "+N more".
+    if (rest || (kept.length && used + entry.label.length + 2 > maxChars)) {
+      rest += entry.count;
+      continue;
+    }
+    kept.push(entry.label);
+    used += entry.label.length + 2;
+  }
+  return rest > 0 ? `${kept.join(", ")} +${rest} more` : kept.join(", ");
 }

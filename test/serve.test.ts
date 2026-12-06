@@ -133,13 +133,20 @@ describe("serve over stdio", () => {
     }
   }, 30_000);
 
-  test("the whole exposed surface stays under 600 tokens", async () => {
+  /**
+   * The fixed part of the surface: this catalog has one server and no skills.
+   * It was under 600 until the instructions and find_capabilities' description
+   * began saying when to search; the model never used the router without that.
+   * The server and skill names come on top and are bounded separately (see
+   * "stay within the host's limit" below).
+   */
+  test("the whole exposed surface stays under 700 tokens", async () => {
     const { client, cleanup } = await connect("claude-code", "2.1.240");
     try {
       const { tools } = await client.listTools();
       const approx =
         tools.reduce((n, t) => n + JSON.stringify(t).length, 0) + (client.getInstructions() ?? "").length;
-      expect(Math.ceil(approx / 4)).toBeLessThan(600);
+      expect(Math.ceil(approx / 4)).toBeLessThan(700);
     } finally {
       await cleanup();
     }
@@ -787,4 +794,54 @@ describe("instructions", () => {
       await off.cleanup();
     }
   }, 30_000);
+
+  /**
+   * "Search before deciding something can't be done" never fired: the model
+   * had no way to know a given service or skill was behind the router, so it
+   * worked around it. The names are what connect a request to a search.
+   */
+  test("name what is behind the router and say when to search", async () => {
+    const { client, cleanup } = await connect("claude-code", "2.1.240");
+    try {
+      const text = client.getInstructions() ?? "";
+      expect(text).toContain("Call find_capabilities first");
+      expect(text).toContain("servers or plugins: fake");
+      expect(text).toContain("before telling the user something can't be done");
+      // Hosts truncate long server instructions (Claude Code at about 2,000 characters).
+      expect(text.length).toBeLessThan(2048);
+      const { tools } = await client.listTools();
+      expect(tools.find((t) => t.name === "find_capabilities")!.description).toContain("Servers: fake.");
+    } finally {
+      await cleanup();
+    }
+  }, 30_000);
+
+  test("stay within the host's limit however large the catalog is", async () => {
+    const { instructionsFor } = await import("../src/server/index.ts");
+    const { inventoryOf, clipNames } = await import("../src/router.ts");
+    const caps: any[] = [];
+    for (let i = 0; i < 300; i++) {
+      caps.push({ id: `mcp:server-number-${i}/t`, kind: "tool", name: "t", server: `server-number-${i}` });
+      caps.push({ id: `skill:s${i}-skill`, kind: "skill", name: `s${i}-skill` });
+    }
+    const inventory = inventoryOf(caps);
+    expect(inventory.servers).toMatch(/^server-number-0, .* \+\d+ more$/);
+    expect(inventory.skills).toMatch(/^s0-skill, .* \+\d+ more$/);
+    // A family of skills is one entry, so it cannot crowd out the rest, and a
+    // plugin's "plugin:server" is listed under the plugin's name once.
+    const folded = inventoryOf([
+      ...["cf-a", "cf-b", "cf-c", "docx"].map((name) => ({ id: `skill:${name}`, kind: "skill", name })),
+      { id: "mcp:dd/t", kind: "tool", name: "t", server: "dd" },
+      { id: "mcp:dd:mcp/t", kind: "tool", name: "t", server: "dd:mcp" },
+    ] as any[]);
+    expect(folded).toEqual({ servers: "dd", skills: "cf*, docx" });
+    expect(instructionsFor("lazy", inventory).length).toBeLessThan(2048);
+    // Nothing to name: no empty bullets, and the catch-all still stands.
+    const bare = instructionsFor("off");
+    expect(bare).not.toContain("servers or plugins");
+    expect(bare).toContain("touches any outside system");
+    expect(clipNames(["a", "a", "b"], 100)).toBe("a, b");
+    // One name is always kept, even past the budget.
+    expect(clipNames(["a-very-long-name", "b"], 4)).toBe("a-very-long-name +1 more");
+  });
 });

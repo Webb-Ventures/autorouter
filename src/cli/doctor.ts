@@ -1,4 +1,5 @@
-import { Router } from "../router.ts";
+import { Router, inventoryOf } from "../router.ts";
+import { findDescription, instructionsFor } from "../server/index.ts";
 import { resolveConfig } from "../config/resolve.ts";
 import { buildCatalog, saveCatalog } from "../catalog/build.ts";
 import { apiBackend, inferProvider, providerForModel } from "../selector/backends.ts";
@@ -203,9 +204,16 @@ export async function runDoctor(cwd: string): Promise<string> {
   // list, which the host fetches once and carries for the session. The prompt
   // list is measured rather than assumed, because it scales with what the
   // catalog holds — quoting a flat number here would understate the bill on a
-  // machine with a large skill library. The ~480 is the instructions plus the
-  // four default tools, measured over a live serve.
-  const routerSurface = 480 + tokensOf(promptList(catalog.capabilities, cfg.promptMode));
+  // machine with a large skill library. The instructions and find_capabilities'
+  // description name the servers and skills, so they are measured the same
+  // way; the 375 is the rest of the four default tools, measured over a live
+  // serve.
+  const inventory = inventoryOf(catalog.capabilities);
+  const routerSurface =
+    375 +
+    tokensOf(instructionsFor(cfg.activation, inventory)) +
+    tokensOf(findDescription(inventory)) +
+    tokensOf(promptList(catalog.capabilities, cfg.promptMode));
   lines.push("## Context cost");
   lines.push(`  exposing everything: ~${full.toLocaleString()} tokens`);
   lines.push(`  router surface:      ~${routerSurface.toLocaleString()} tokens`);

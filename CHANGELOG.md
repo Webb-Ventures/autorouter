@@ -224,6 +224,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The model is told what is behind the router and when to search it. The
+  instructions only said to search "before deciding something can't be done",
+  which never fired: asked about a Linear issue or a `.docx`, the model reached
+  for a shell command or said it had no access. The server instructions and
+  `find_capabilities`' description now name the servers, plugins and skills in
+  the catalog (large skill families folded, long lists clipped) and say to
+  search first for any task involving them or another outside system. The
+  primer `init` writes for Codex, Cursor and VS Code says the same; run
+  `autorouter init --target codex` again to replace an existing one. This costs
+  about 150 tokens of fixed text plus the names, up to roughly 200 more on a
+  large catalog.
 - The router's own surface is shorter: server instructions 196 → 85 tokens,
   and tools plus instructions ~1,010 → ~480 on a live catalog.
   - `deactivate_capabilities` is folded into `activate_capabilities({ ids, off:
