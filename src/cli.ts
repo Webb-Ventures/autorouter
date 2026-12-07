@@ -10,7 +10,7 @@ import { runAdd, runRemove } from "./cli/add.ts";
 import { runLogin, summarizeScopes } from "./cli/login.ts";
 import { runUpdate } from "./cli/update.ts";
 import { clearAuth, hasAuth, readAuth } from "./config/oauth.ts";
-import { resolveConfig } from "./config/resolve.ts";
+import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
 import type { ServerEntry } from "./config/types.ts";
 import { renderCapability, renderRouteResult, oneLine } from "./server/render.ts";
 import type { CapabilityKind } from "./catalog/types.ts";
@@ -18,6 +18,9 @@ import { loadCatalog } from "./catalog/build.ts";
 import { tuneConnectionRacing } from "./util/net.ts";
 import { absPath, claudeInstall, discoverClaudeInstalls, installLabel, type ClaudeInstall } from "./util/paths.ts";
 import { existsSync } from "node:fs";
+import { ask } from "./util/ask.ts";
+import { which } from "./util/proc.ts";
+import { isManaged, stopManaged } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
 
@@ -52,6 +55,13 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter add <name> --url URL      Register a server with the router directly
   autorouter add <name> -- <cmd> ...   Same, for a stdio server
   autorouter add --json '<snippet>'    Same, from a pasted mcpServers block
+  autorouter add <name> --url URL -- <cmd> ...
+                                       A local http server the router starts
+                                       itself: launched once, on first use, and
+                                       shared by every session. --env K=V
+                                       (repeatable), --cwd DIR, --ready-timeout S
+  autorouter stop <name>               Stop a server the router started; the
+                                       next use starts it again
   autorouter remove <name>             Unregister one
   autorouter init --target <harness>   Register with claude|codex|cursor|vscode
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
@@ -77,6 +87,12 @@ Options
   --url URL      add: an http server
   --command C    add: a stdio server (or put the command after a bare --)
   --json SNIPPET add: a pasted {"mcpServers": {...}} block or a bare entry
+  --env K=V      add: environment for the command; repeat for more. Write
+                 K='\${K}' to read it from the environment at launch instead
+                 of storing the value
+  --cwd DIR      add: working directory for the command
+  --ready-timeout S  add: seconds a started http server may take to answer
+                 (default 60)
   --kind K       restrict to tool|skill|prompt|resource|command|agent
   --server S     restrict to one provider
   --limit N      max results
@@ -106,7 +122,8 @@ Options
   --client-secret S  login: its secret, if it is a confidential client
                  Both, with the callback port and scopes, can live in the
                  server entry instead: "oauth": { "clientId", "clientSecret",
-                 "callbackPort", "authServerMetadataUrl", "scopes" }
+                 "callbackPort", "authServerMetadataUrl", "scopes",
+                 "authorizationParams" }
   --read-only    login: request only the scopes that cannot mutate anything
   --all-scopes   login: request everything the server advertises, dropping
                  any narrowing the previous grant carried
@@ -140,7 +157,7 @@ async function main(argv: string[]): Promise<number> {
   // ahead of the dispatch rather than inside serve().
   tuneConnectionRacing();
 
-  const { command, positionals, flags, rest } = parseArgs(argv);
+  const { command, positionals, flags, rest, repeated } = parseArgs(argv);
 
   switch (command) {
     case undefined:
@@ -199,7 +216,10 @@ async function main(argv: string[]): Promise<number> {
       return await cmdLogout(positionals[0]);
 
     case "add":
-      return await cmdAdd(positionals[0], flags, rest);
+      return await cmdAdd(positionals[0], flags, rest, repeated.env ?? []);
+
+    case "stop":
+      return await cmdStop(positionals[0]);
 
     case "remove":
     case "rm":
@@ -241,16 +261,61 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-async function cmdAdd(name: string | undefined, flags: Flags, rest: string[]): Promise<number> {
+async function cmdStop(name: string | undefined): Promise<number> {
+  if (!name) {
+    console.error("Usage: autorouter stop <name>");
+    return 1;
+  }
+  const entry = (await resolveConfig()).servers.find((s) => s.name === name);
+  if (!isManaged(entry)) {
+    console.error(
+      entry
+        ? `${name} has no "start" block, so the router does not run it.`
+        : `No server named "${name}".`,
+    );
+    return 1;
+  }
+  const stopped = await stopManaged(entry.url);
+  console.log(
+    stopped
+      ? `Stopped ${name}. The next call to it starts it again.`
+      : `${name} is not running under the router. Anything listening at ${entry.url} was started elsewhere.`,
+  );
+  return 0;
+}
+
+/** `--env K=V`, as many times as given. Split on the first "=": values contain them. */
+function parseEnv(pairs: string[]): Record<string, string> | undefined {
+  if (!pairs.length) return undefined;
+  const env: Record<string, string> = {};
+  for (const pair of pairs) {
+    const [key, value] = splitOnce(pair ?? "", "=");
+    if (!key || value === undefined) throw new Error(`--env takes KEY=VALUE, got "${pair}".`);
+    env[key] = value;
+  }
+  return env;
+}
+
+async function cmdAdd(
+  name: string | undefined,
+  flags: Flags,
+  rest: string[],
+  envPairs: string[],
+): Promise<number> {
+  // Passed whole, "npx -y foo" was spawned as a program of that name.
+  const fromFlag = flags.command ? splitCommand(flags.command) : null;
   try {
     const result = await runAdd({
       name,
       url: flags.url as string | undefined,
       // Either form of stdio entry: --command "npx -y foo" as one string, or the
       // argv after a bare --, which is what people copy out of a README.
-      command: (flags.command as string | undefined) ?? rest[0],
-      args: flags.command ? undefined : rest.slice(1),
+      command: fromFlag ? fromFlag[0] : rest[0],
+      args: fromFlag ? fromFlag.slice(1) : rest.slice(1),
       json: flags.json as string | undefined,
+      env: parseEnv(envPairs),
+      cwd: flags.cwd as string | undefined,
+      readyTimeoutSec: num(flags["ready-timeout"]),
     }, process.cwd(), {
       // stderr, so stdout carries only the result line.
       onProgress: (line) => console.error(line),
@@ -637,11 +702,21 @@ async function cmdAdopt(flags: Flags): Promise<number> {
   // would silently delete a working capability, usually an OAuth server whose
   // token the harness holds and we do not. Resolve this before planning so the
   // plan itself can exclude them.
-  type Planned = { install: ClaudeInstall | undefined; unreachable: Map<string, string>; total: number; extrasTotal: number };
+  type Planned = {
+    install: ClaudeInstall | undefined;
+    resolved: ResolvedConfig;
+    unreachable: Map<string, string>;
+    total: number;
+    extrasTotal: number;
+  };
   const planned: Planned[] = [];
   const blocked = new Set<string>();
   for (const install of targets.installs) {
     const unreachable = await unreachableServers(install);
+    // Resolved once per install, for the preview and the apply below: the
+    // apply re-reads the files it rewrites, so this only spares re-reading
+    // every harness config.
+    const resolved = await resolveConfig(process.cwd(), { install });
     const preview = await runAdopt({
       harness,
       cwd: process.cwd(),
@@ -649,12 +724,13 @@ async function cmdAdopt(flags: Flags): Promise<number> {
       dryRun: true,
       unreachable: new Set(unreachable.keys()),
       install,
+      resolved,
       ...extrasOpts,
     });
     const total = preview.plans.reduce((n, p) => n + p.moved.length, 0);
     const extras = preview.extras;
     const extrasTotal = (extras?.skills.length ?? 0) + (extras?.plugins.length ?? 0);
-    planned.push({ install, unreachable, total, extrasTotal });
+    planned.push({ install, resolved, unreachable, total, extrasTotal });
     header(install);
     if (!total && !extrasTotal) {
       console.log(preview.notes.join("\n"));
@@ -717,7 +793,7 @@ async function cmdAdopt(flags: Flags): Promise<number> {
       .join(", ");
     const across = planned.filter((p) => p.total || p.extrasTotal).length;
     const answer = (
-      await rl.question(`\nMove ${what}${across > 1 ? ` across ${across} installs` : ""} behind the router? [y/N] `)
+      (await ask(rl, `\nMove ${what}${across > 1 ? ` across ${across} installs` : ""} behind the router? [y/N] `)) ?? ""
     ).trim().toLowerCase();
     rl.close();
     if (answer !== "y" && answer !== "yes") {
@@ -735,6 +811,7 @@ async function cmdAdopt(flags: Flags): Promise<number> {
       dryRun: false,
       unreachable: new Set(p.unreachable.keys()),
       install: p.install,
+      resolved: p.resolved,
       ...extrasOpts,
     });
     if (labelled && p.install) console.log(`\n== ${installLabel(p.install)} ==`);
@@ -776,9 +853,12 @@ function parseArgs(argv: string[]): {
   positionals: string[];
   flags: Flags;
   rest: string[];
+  /** Every value given for a flag, in order — `flags` keeps only the last. */
+  repeated: Record<string, string[]>;
 } {
   const positionals: string[] = [];
   const flags: Flags = {};
+  const repeated: Record<string, string[]> = {};
   let command: string | undefined;
   let rest: string[] = [];
 
@@ -807,17 +887,37 @@ function parseArgs(argv: string[]): {
         !(name === "json" && command === "add");
       if (boolean) {
         flags[name] = true as any;
+      } else if (inline === undefined && (argv[i + 1] === undefined || argv[i + 1]!.startsWith("--"))) {
+        // Present with no value, which is how `--project` means "this
+        // directory". Taking the next argument regardless turned
+        // `--project --dry-run` into a project called "--dry-run" and dropped
+        // the dry run, so the adoption was applied for real. A repeated
+        // --config-dir keeps the values it already has.
+        flags[name] = name === "config-dir" ? flags[name] : undefined;
       } else {
         const value = inline !== undefined ? inline : argv[++i];
         // --config-dir may be repeated; every occurrence counts.
         flags[name] = name === "config-dir" && flags[name] && value ? `${flags[name]},${value}` : value;
+        if (value !== undefined) (repeated[name] ??= []).push(value);
       }
       continue;
     }
     if (!command) command = arg;
     else positionals.push(arg);
   }
-  return { command, positionals, flags, rest };
+  return { command, positionals, flags, rest, repeated };
+}
+
+/**
+ * Splits `--command "npx -y foo"` into a command and its arguments, honouring
+ * quotes. A string that is itself an executable (a path with spaces in it) is
+ * left whole.
+ */
+function splitCommand(value: string): string[] {
+  if (!/\s/.test(value.trim()) || which(value)) return [value];
+  const out: string[] = [];
+  for (const m of value.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]!);
+  return out;
 }
 
 function splitOnce(s: string, sep: string): [string, string | undefined] {

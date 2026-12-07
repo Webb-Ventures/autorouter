@@ -226,10 +226,23 @@ async function removePrimer(path: string, current: string): Promise<string> {
 const PRIMER = `<!-- autorouter -->
 ## Capability router
 
-Most tools, skills and MCP servers are behind \`find_capabilities\`: search it by
-goal before deciding a task can't be done, then run a hit with
-\`call_capability\`. Install MCP servers with \`autorouter add\`, not the harness's
-own command, which loads every tool into context.
+The \`autorouter\` MCP server holds most of the tools, skills and MCP servers on
+this machine. They are not in your tool list and nothing else lists them; the
+description of its \`find_capabilities\` tool names the servers and skills
+available now.
+
+Call \`find_capabilities\` first, with the goal in plain words (for example
+"open issues assigned to me"), whenever a task involves one of those servers or
+skills, or any other outside system or specialised workflow: an issue tracker,
+a database, a browser, email or calendar, a cloud deploy, a document format. Do
+this before falling back to a shell command or a web fetch, and before telling
+the user something can't be done.
+
+Run a hit with \`call_capability\`. \`describe_capability\` returns a full
+schema, or a skill's instructions; reading them is how a skill runs.
+
+Install MCP servers with \`autorouter add\`, not the harness's own command, which
+loads every tool into context.
 <!-- /autorouter -->`;
 
 async function promptModel(harness: Harness, suggested: string | null): Promise<string | null> {

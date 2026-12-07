@@ -16,6 +16,52 @@ export type OAuthSettings = {
   authServerMetadataUrl?: string;
   /** Space-separated scopes to request, overriding whatever is advertised. */
   scopes?: string;
+  /**
+   * Extra query parameters for the authorize request, e.g. Google's
+   * `access_type=offline`. Not something Claude Code reads; the parameters the
+   * flow itself owns (see RESERVED_AUTHORIZE_PARAMS) are never taken from here.
+   */
+  authorizationParams?: Record<string, string>;
+};
+
+/**
+ * Authorize-request parameters that belong to the flow. Letting a config set
+ * them would let it redirect the code elsewhere, drop PKCE or the state check,
+ * or widen the grant past what `login` reported asking for.
+ */
+export const RESERVED_AUTHORIZE_PARAMS: ReadonlySet<string> = new Set([
+  "response_type",
+  "client_id",
+  "redirect_uri",
+  "state",
+  "code_challenge",
+  "code_challenge_method",
+  "scope",
+  "resource",
+]);
+
+/**
+ * A local process that serves an http entry's URL.
+ *
+ * Some servers only make sense as one long-lived HTTP process — Workspace MCP
+ * holds its OAuth callback and token cache on a fixed port — yet every harness
+ * runs its own router. With this block the first router that needs the server
+ * launches it, detached, and every other one finds the port answering and
+ * reuses it (see util/managed.ts).
+ */
+export type ManagedStart = {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  /** How long the port may take to start answering. Default 60. */
+  readyTimeoutSec?: number;
+  /**
+   * Hash of the block as written, before `${VAR}` expansion. Routers started
+   * from different environments expand the same config differently, and a key
+   * taken after expansion would have them restarting each other's server.
+   */
+  key: string;
 };
 
 /** How a downstream MCP server is launched or reached. */
@@ -39,6 +85,8 @@ export type ServerSpec =
       url: string;
       headers?: Record<string, string>;
       oauth?: OAuthSettings;
+      /** Present when the router starts the server itself. Router config only. */
+      start?: ManagedStart;
     };
 
 export type ServerEntry = ServerSpec & {
@@ -49,13 +97,21 @@ export type ServerEntry = ServerSpec & {
   disabled?: boolean;
 };
 
-export type RawServerConfig = Partial<ServerSpec> & {
+export type RawServerConfig = Omit<Partial<ServerSpec>, "start"> & {
   command?: string;
   args?: string[];
   url?: string;
   disabled?: boolean;
   enabled?: boolean;
   env?: Record<string, string>;
+  /** With `url`: the command that serves it. Started once, shared by every client. */
+  start?: {
+    command: string;
+    args?: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+    readyTimeoutSec?: number;
+  };
 };
 
 export type SelectorConfig = {

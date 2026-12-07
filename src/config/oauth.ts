@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type {
   OAuthClientProvider,
   OAuthDiscoveryState,
@@ -19,6 +19,7 @@ import type {
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { homeDir } from "../util/paths.ts";
 import { describeNetworkError } from "../util/net.ts";
+import { RESERVED_AUTHORIZE_PARAMS } from "./types.ts";
 import type { OAuthSettings } from "./types.ts";
 
 /**
@@ -100,10 +101,20 @@ export async function writeAuth(
   const path = authPath(server);
   await mkdir(oauthDir(), { recursive: true, mode: 0o700 });
   const merged = { ...(base ?? (await readAuth(server))), ...patch };
-  await writeFile(path, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
-  // writeFile's mode is only applied on create, so an existing file keeps
-  // whatever permissions it had. These are bearer tokens; be explicit.
-  await chmod(path, 0o600);
+  // Written to a temp file and renamed into place. Several routers share this
+  // file, and readAuth() treats anything unparseable as "no grant": a reader
+  // that caught an in-place write mid-truncate saw {} and then wrote back only
+  // its own patch, wiping the tokens and the client registration.
+  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+    // The mode above is subject to the umask. These are bearer tokens; be explicit.
+    await chmod(tmp, 0o600);
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function clearAuth(server: string): Promise<void> {
@@ -223,6 +234,35 @@ export async function discoverServerInfo(
   fetchFn: FetchLike = fetch,
 ): Promise<OAuthServerInfo> {
   return (await configuredServerInfo(settings, fetchFn)) ?? (await discoverOAuthServerInfo(url, { fetchFn }));
+}
+
+/**
+ * Parameters a provider needs on the authorize request before it will issue a
+ * refresh token, keyed by authorization host.
+ *
+ * Google ignores the `offline_access` scope the SDK keys off: it returns a
+ * refresh token only for `access_type=offline`, and on a repeat consent only
+ * with `prompt=consent` as well. Without both the grant is an access token that
+ * dies in an hour with nothing to renew it.
+ */
+const PROVIDER_AUTHORIZE_PARAMS: Record<string, Record<string, string>> = {
+  "accounts.google.com": { access_type: "offline", prompt: "consent" },
+};
+
+/**
+ * Adds the provider defaults and the entry's `oauth.authorizationParams` to an
+ * authorize URL. The config wins over a default and over what the SDK put
+ * there, except for the parameters the flow owns, which are never replaced.
+ */
+export function withAuthorizationParams(url: URL, settings: OAuthSettings | undefined): URL {
+  const out = new URL(url);
+  for (const [name, value] of Object.entries(PROVIDER_AUTHORIZE_PARAMS[out.hostname] ?? {})) {
+    if (!out.searchParams.has(name)) out.searchParams.set(name, value);
+  }
+  for (const [name, value] of Object.entries(settings?.authorizationParams ?? {})) {
+    if (!RESERVED_AUTHORIZE_PARAMS.has(name.toLowerCase())) out.searchParams.set(name, value);
+  }
+  return out;
 }
 
 /**
@@ -348,7 +388,7 @@ export class FileTokenStore implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
-    await this.onRedirect(url);
+    await this.onRedirect(withAuthorizationParams(url, this.settings));
   }
 
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {

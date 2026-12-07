@@ -2,16 +2,37 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ServerEntry } from "../config/types.ts";
 import { connect, withTimeout } from "../catalog/providers/mcp.ts";
 import { authHint } from "../config/oauth.ts";
+import { isManaged } from "../util/managed.ts";
 
 /**
  * Replaces an error with its actionable form, keeping the original when
  * authHint() had nothing to add — an unrelated failure should not be reworded
  * into something that looks like an auth problem.
  */
+/**
+ * True when a request failed because the server behind it is gone or was
+ * replaced: the port refuses, or it answers but no longer knows our session.
+ * Either way the request was never run, so sending it again is safe.
+ */
+function lostServer(err: unknown): boolean {
+  let cur: any = err;
+  for (let depth = 0; cur && depth < 8; depth++) {
+    const codes = [cur, ...(Array.isArray(cur.errors) ? cur.errors : [])].map((e: any) => e?.code);
+    if (codes.some((c) => c === "ECONNREFUSED" || c === "ConnectionRefused" || c === 404)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
 function hinted(server: string, err: unknown, entry?: ServerEntry): Error {
   const raw = err instanceof Error ? err.message : String(err);
   const hint = authHint(server, err, entry?.transport === "http" ? entry.oauth : undefined);
   return hint === raw ? (err instanceof Error ? err : new Error(raw)) : new Error(hint);
+}
+
+/** Whether two entries launch or reach the same thing (origin is bookkeeping). */
+function sameTarget(a: ServerEntry, b: ServerEntry): boolean {
+  return JSON.stringify({ ...a, origin: "" }) === JSON.stringify({ ...b, origin: "" });
 }
 
 /**
@@ -36,17 +57,26 @@ export class ConnectionPool {
   }
 
   /**
-   * Replaces the known servers, dropping every live connection.
+   * Replaces the known servers, dropping the connections that no longer match.
    *
    * Called on refresh, because the set of servers is not fixed for the life of
-   * the process — one can be added while it runs. Closing the old clients is
-   * the point rather than a side effect: an entry may have been edited in place
-   * (a new URL, a new env block), and a pooled connection to the old target
-   * would keep answering as if nothing changed.
+   * the process — one can be added while it runs. An entry edited in place (a
+   * new URL, a new env block) or removed has its client closed, since a pooled
+   * connection to the old target would keep answering as if nothing changed.
+   * Unchanged entries keep theirs: a refresh runs whenever any watched config
+   * file changes, and closing every client each time failed whatever call
+   * happened to be in flight.
    */
   setEntries(entries: ServerEntry[]): void {
-    this.reset();
-    this.byName = new Map(entries.map((e) => [e.name, e]));
+    const next = new Map(entries.map((e) => [e.name, e]));
+    for (const [name, client] of this.clients) {
+      const before = this.byName.get(name);
+      const after = next.get(name);
+      if (before && after && sameTarget(before, after)) continue;
+      this.clients.delete(name);
+      void client.then((c) => c.close()).catch(() => {});
+    }
+    this.byName = next;
   }
 
   async get(serverName: string): Promise<Client> {
@@ -55,7 +85,11 @@ export class ConnectionPool {
       try {
         return await existing;
       } catch {
-        this.clients.delete(serverName);
+        // Only evict the promise that failed. A concurrent caller may already
+        // have replaced it with a fresh connection, and deleting that one
+        // orphans a live client nobody will close.
+        if (this.clients.get(serverName) === existing) this.clients.delete(serverName);
+        else return this.get(serverName);
       }
     }
     const entry = this.byName.get(serverName);
@@ -72,7 +106,7 @@ export class ConnectionPool {
     try {
       return await pending;
     } catch (err) {
-      this.clients.delete(serverName);
+      if (this.clients.get(serverName) === pending) this.clients.delete(serverName);
       // A grant can expire between a reindex and a call, so the actionable
       // message has to exist on this path too, not just at index time.
       throw hinted(serverName, err, entry);
@@ -91,6 +125,19 @@ export class ConnectionPool {
     const client = await this.get(serverName);
     try {
       return await run(client);
+    } catch (err) {
+      // A managed server outlives no reboot, and another router restarts it
+      // when its `start` block changes. The pooled client is then pointing at
+      // nothing; reconnecting goes back through connect(), which starts it.
+      if (!isManaged(this.byName.get(serverName)) || !lostServer(err)) {
+        throw hinted(serverName, err, this.byName.get(serverName));
+      }
+    }
+    const stale = this.clients.get(serverName);
+    this.clients.delete(serverName);
+    void stale?.then((c) => c.close()).catch(() => {});
+    try {
+      return await run(await this.get(serverName));
     } catch (err) {
       throw hinted(serverName, err, this.byName.get(serverName));
     }
@@ -135,7 +182,7 @@ export class ConnectionPool {
     await Promise.all(
       clients.map(async (p) => {
         try {
-          (await p).close();
+          await (await p).close();
         } catch {}
       }),
     );

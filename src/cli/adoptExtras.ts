@@ -189,7 +189,25 @@ export async function planExtras(opts: {
   return plan;
 }
 
+/**
+ * Throws when the settings file exists but cannot be parsed.
+ *
+ * readSettings() reports that as "no settings", which is right for planning
+ * and wrong for writing: the file was then replaced by one holding only the
+ * two keys set here, dropping its hooks and permissions.
+ */
+export async function assertSettingsWritable(file: string): Promise<void> {
+  const text = await readText(file);
+  if (!text?.trim()) return;
+  try {
+    JSON.parse(stripJsonComments(text));
+  } catch {
+    throw new Error(`${file} is not valid JSON — fix it before adopting skills or plugins.`);
+  }
+}
+
 export async function applyExtras(plan: ExtrasPlan): Promise<void> {
+  await assertSettingsWritable(plan.file);
   const settings = (await readSettings(plan.file)) ?? {};
   settings.skillOverrides = { ...settings.skillOverrides };
   settings.enabledPlugins = { ...settings.enabledPlugins };
