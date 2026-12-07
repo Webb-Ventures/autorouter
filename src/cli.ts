@@ -14,7 +14,7 @@ import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
 import type { ServerEntry } from "./config/types.ts";
 import { renderCapability, renderRouteResult, oneLine } from "./server/render.ts";
 import type { CapabilityKind } from "./catalog/types.ts";
-import { loadCatalog } from "./catalog/build.ts";
+import { loadCatalog, requestReindex } from "./catalog/build.ts";
 import { tuneConnectionRacing } from "./util/net.ts";
 import { absPath, claudeInstall, discoverClaudeInstalls, installLabel, type ClaudeInstall } from "./util/paths.ts";
 import { existsSync } from "node:fs";
@@ -397,8 +397,12 @@ async function cmdRemove(name: string | undefined): Promise<number> {
  * until they do.
  */
 async function cmdReindex(): Promise<void> {
+  // Before the build, so the catalog written here already records the request
+  // and only the other routers see it as a change.
+  await requestReindex();
   const router = await Router.create({ force: true });
   console.log(`Reindexed: ${router.summary()}`);
+  console.log("Running sessions pick this up within a few seconds.");
   for (const [name, err] of Object.entries(router.catalog.errors)) {
     console.error(`  unreachable: ${name}: ${oneLine(err, 100)}`);
   }

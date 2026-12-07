@@ -1,6 +1,17 @@
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
-import { buildCatalog, getCatalog, isStale, saveCatalog, type BuildOptions } from "./catalog/build.ts";
+import {
+  agedOut,
+  buildCatalog,
+  changedSources,
+  getCatalog,
+  isStale,
+  reindexRequested,
+  requestReindex,
+  saveCatalog,
+  sourcesChanged,
+  type BuildOptions,
+} from "./catalog/build.ts";
 import type { Capability, Catalog, CapabilityKind } from "./catalog/types.ts";
 import { HybridIndex, type Scored } from "./index/search.ts";
 import { selectCapabilities } from "./selector/index.ts";
@@ -205,7 +216,21 @@ export class Router {
         // to the build, and the thing that most often changed since the last one
         // is precisely that list.
         const resolved = await resolveConfig(this.resolved.cwd);
-        const catalog = await buildCatalog(resolved);
+        // A file changed, and nothing says the servers themselves did: those
+        // whose entries are untouched keep what they listed. Age, a forced
+        // refresh and a reindex requested from elsewhere are the cases that
+        // exist to ask every server again.
+        const fileChangeOnly =
+          !opts.force &&
+          !agedOut(this.catalog, this.resolved.config.cacheTtlSec) &&
+          !(await reindexRequested(this.catalog));
+        // The kept capabilities are the ones that survived the old `exclude`.
+        const sameFilter =
+          JSON.stringify(resolved.config.exclude) === JSON.stringify(this.resolved.config.exclude);
+        const catalog = await buildCatalog(resolved, {
+          previous:
+            fileChangeOnly && sameFilter ? { catalog: this.catalog, servers: this.resolved.servers } : undefined,
+        });
         await saveCatalog(catalog);
         await this.install(resolved, catalog);
       } catch {
@@ -266,6 +291,33 @@ export class Router {
   /** True when the on-disk catalog has moved on from the one in memory. */
   async isStale(): Promise<boolean> {
     return await isStale(this.catalog, this.resolved.config.cacheTtlSec, this.resolved.install);
+  }
+
+  /**
+   * True when a config, a grant or the reindex stamp changed under the catalog
+   * in memory. Unlike isStale() it ignores age, so it is what a background
+   * watcher asks: see sourcesChanged in catalog/build.ts.
+   */
+  async sourcesChanged(): Promise<boolean> {
+    return await sourcesChanged(this.catalog, this.resolved.install);
+  }
+
+  /** As sourcesChanged(), but naming the changed state; see changedSources in catalog/build.ts. */
+  async changedSources(): Promise<string | null> {
+    return await changedSources(this.catalog, this.resolved.install);
+  }
+
+  /**
+   * Asks every server again, here and in every other running router.
+   *
+   * The stamp is written first, so the catalog built here records it and this
+   * router does not then see its own request as a change. The others see it on
+   * their next look and rebuild in full: a moved stamp means a reindex was
+   * asked for, which is exactly when an unchanged entry proves nothing.
+   */
+  async reindex(): Promise<void> {
+    await requestReindex();
+    await this.refresh({ force: true });
   }
 
   /** One-line inventory used in the router tool's own description. */

@@ -12,7 +12,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { Router, parseCapabilityId, type Inventory } from "../router.ts";
 import { profileClient, type ClientProfile } from "./clientProfile.ts";
-import { renderCapability, renderRouteResult } from "./render.ts";
+import { oneLine, renderCapability, renderRouteResult } from "./render.ts";
 import type { Capability, CapabilityKind } from "../catalog/types.ts";
 import type { RouterConfig } from "../config/types.ts";
 import {
@@ -31,6 +31,8 @@ import { autoCallVerdict, validateArgs } from "./auto.ts";
 
 const NAME = "autorouter";
 const VERSION = "0.1.0";
+/** A reindex asked for from inside a session is not repeated sooner than this. */
+const REINDEX_FLOOR_MS = 15_000;
 
 /**
  * Server instructions, worded for the activation mode actually in force.
@@ -225,14 +227,24 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
           // would otherwise never trigger the check at all. No separate isStale()
           // first: refresh() makes that check itself, and waits out a rebuild
           // already in flight.
-          await refreshAndAnnounce();
+          if ((args as { reindex?: boolean }).reindex === true) {
+            await reindexAndAnnounce();
+            // Asked for on its own: the report is the answer.
+            if (!String((args as { query?: unknown }).query ?? "").trim()) {
+              return textResult(drainNotes().map((n) => `[autorouter] ${n}`).join("\n"));
+            }
+          } else {
+            await refreshAndAnnounce();
+          }
           return await handleFind(router, server, profile, activated, activation, args as any, drainNotes(), {
             results,
             promoteOnUse,
           });
         case "describe_capability":
+          await refreshOnMiss((args as { id?: unknown }).id);
           return await handleDescribe(router, args as any);
         case "call_capability":
+          await refreshOnMiss((args as { id?: unknown }).id);
           return await handleCall(router, promoteOnUse, args as any, results);
         case "activate_capabilities":
           if ((args as { off?: boolean }).off) return await handleDeactivate(server, activated, args as any);
@@ -295,12 +307,22 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     }
   }
 
-  async function refreshAndAnnounce(): Promise<void> {
+  async function refreshAndAnnounce(opts: { reindex?: boolean } = {}): Promise<void> {
     const before = router.summary();
-    // refresh() reports whether it found the catalog stale, so the verdict
-    // auto-adopt hangs on costs no second pass over the sources.
-    const wasStale = await router.refresh();
+    const had = new Set(router.resolved.servers.map((s) => s.name));
+    let wasStale: boolean;
+    if (opts.reindex) {
+      // The forced build absorbs a changed harness config along with everything
+      // else, so whether there was one to adopt from is asked before it runs.
+      wasStale = await router.sourcesChanged();
+      await router.reindex();
+    } else {
+      // refresh() reports whether it found the catalog stale, so the verdict
+      // auto-adopt hangs on costs no second pass over the sources.
+      wasStale = await router.refresh();
+    }
     if (wasStale) await maybeAutoAdopt();
+    noteServerChanges(had);
 
     if (router.summary() === before) return;
     log(`catalog changed — ${router.summary()}`);
@@ -309,6 +331,112 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     // slash-command list goes stale alongside the tool list.
     server.sendPromptListChanged?.();
   }
+
+  /**
+   * Says which servers arrived or left, on the next search result.
+   *
+   * The tool-list notification reaches the host, not the model, and a host
+   * that never re-lists its tools drops it. A server added from a terminal or
+   * by another session is otherwise something the model has no reason to
+   * search for, and one that was added but failed to index looks exactly like
+   * one that was never added.
+   */
+  function noteServerChanges(had: Set<string>): void {
+    const now = router.resolved.servers.map((s) => s.name);
+    const removed = [...had].filter((name) => !now.includes(name));
+    for (const name of now) {
+      if (had.has(name)) continue;
+      const error = router.catalog.errors[name];
+      if (error) {
+        pendingNotes.push(`${name} was added but could not be indexed: ${oneLine(error, 200)}`);
+        continue;
+      }
+      const count = router.catalog.capabilities.filter((c) => c.server === name).length;
+      pendingNotes.push(
+        `${name} was added: ${count} ${count === 1 ? "capability" : "capabilities"}. Search with server: "${name}".`,
+      );
+    }
+    if (removed.length) pendingNotes.push(`No longer behind the router: ${removed.join(", ")}.`);
+  }
+
+  /**
+   * A capability id the catalog does not hold may belong to a server added
+   * since the last search: the user names it, or another session's transcript
+   * does. Only the miss pays for the look, and it is the same cheap check a
+   * search makes.
+   */
+  async function refreshOnMiss(id: unknown): Promise<void> {
+    if (typeof id === "string" && id && !router.get(id)) await refreshAndAnnounce();
+  }
+
+  /**
+   * The model's own `autorouter reindex`: every server is asked again, here
+   * and in every other running session.
+   *
+   * It exists for what no file records. A server that was down or signed out
+   * when it was indexed contributes nothing and leaves nothing to notice, and
+   * one that grew a tool only shows it when asked. The floor keeps a model
+   * that passes the flag on every search from reconnecting to everything each
+   * time.
+   */
+  let lastReindexAt = 0;
+  async function reindexAndAnnounce(): Promise<void> {
+    const sinceMs = Date.now() - lastReindexAt;
+    if (sinceMs < REINDEX_FLOOR_MS) {
+      await refreshAndAnnounce();
+      pendingNotes.push(`Reindexed ${Math.max(1, Math.round(sinceMs / 1000))}s ago; not repeated.`);
+      return;
+    }
+    await refreshAndAnnounce({ reindex: true });
+    lastReindexAt = Date.now();
+    pendingNotes.push(`Reindexed: ${router.summary()}`);
+    const failed = Object.entries(router.catalog.errors);
+    for (const [name, err] of failed.slice(0, 5)) pendingNotes.push(`unreachable: ${name}: ${oneLine(err, 160)}`);
+    if (failed.length > 5) pendingNotes.push(`+${failed.length - 5} more unreachable; \`autorouter doctor\` lists them.`);
+  }
+
+  /**
+   * Looks for a changed config, grant or reindex request while nothing is
+   * being asked of the router.
+   *
+   * Every other check rides on a request, and an idle session makes none: a
+   * server added with `autorouter add`, or by an agent in another session,
+   * stayed invisible here until this session happened to search, and the names
+   * in find_capabilities' description, which are how the model learns a server
+   * exists at all, stayed as they were. Age is deliberately not looked at (see
+   * Router.sourcesChanged).
+   */
+  const watchMs = Math.round(Math.max(0, router.resolved.config.watchSec) * 1000);
+  let watching = false;
+  /** The changed state a rebuild could not absorb; see below. */
+  let gaveUpOn: string | null = null;
+  const watcher = watchMs
+    ? setInterval(async () => {
+        if (watching) return;
+        watching = true;
+        try {
+          let changed = await router.changedSources();
+          if (!changed || changed === gaveUpOn) return;
+          // Twice, because the first refresh may only join a build that began
+          // before the change it is being asked to pick up.
+          for (let pass = 0; pass < 2 && changed; pass++) {
+            await refreshAndAnnounce();
+            changed = await router.changedSources();
+          }
+          // Still changed means the rebuild failed (a config caught mid-edit,
+          // say). Trying again every few seconds would reconnect to every
+          // server each time, so this state is left alone until the files
+          // move again; the next request retries regardless.
+          gaveUpOn = changed;
+        } catch {
+          // A failed look is retried on the next tick.
+        } finally {
+          watching = false;
+        }
+      }, watchMs)
+    : null;
+  // Never the reason the process stays up.
+  watcher?.unref();
 
   function drainNotes(): string[] {
     const notes = pendingNotes;
@@ -331,6 +459,7 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     const finish = () => {
       if (done) return;
       done = true;
+      if (watcher) clearInterval(watcher);
       router.close().catch(() => {});
       // Saved results can hold production data; they go with the session.
       results.cleanup().finally(resolve);
@@ -381,6 +510,10 @@ function routerTools(
           limit: { type: "number", description: "Default 8." },
           arguments: { type: "object" },
           auto: { type: "boolean", description: "Run the top hit with arguments if it clearly wins." },
+          reindex: {
+            type: "boolean",
+            description: "Rebuild the index first, when a server was just added, started or signed in.",
+          },
         },
         required: ["query"],
       },

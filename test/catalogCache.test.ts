@@ -401,3 +401,94 @@ describe("embeddings", () => {
     }
   });
 });
+
+describe("picking up a change without asking every server again", () => {
+  const lines = async (path: string) => (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+
+  test("a rebuild set off by an edit connects only to what the edit touched", async () => {
+    const { dir, cleanup } = await sandbox({ import: [] });
+    const [a, b] = [join(dir, "a.log"), join(dir, "b.log")];
+    const write = (servers: Record<string, unknown>) =>
+      rewrite(
+        process.env.AUTOROUTER_CONFIG!,
+        JSON.stringify({ import: [], skillPaths: [], selector: { mode: "off" }, servers }),
+      );
+    const fake = (log: string, extra: Record<string, string> = {}) => ({
+      command: "bun",
+      args: [FIXTURE],
+      env: { FAKE_MCP_LAUNCH_LOG: log, ...extra },
+    });
+    try {
+      const { Router } = await import("../src/router.ts");
+      await write({ first: fake(a) });
+      const router = await Router.create({ cwd: dir, force: true });
+      try {
+        expect(await lines(a)).toBe(1);
+        expect(await router.sourcesChanged()).toBe(false);
+
+        // What `autorouter add` in another terminal leaves behind.
+        await write({ first: fake(a), second: fake(b) });
+        expect(await router.sourcesChanged()).toBe(true);
+        expect(await router.refresh()).toBe(true);
+        expect(router.get("mcp:second/run_sql_query")).toBeDefined();
+        expect(router.get("mcp:first/run_sql_query")).toBeDefined();
+        expect(router.get("prompt:first/explain_query_plan")).toBeDefined();
+        expect([await lines(a), await lines(b)]).toEqual([1, 1]);
+        expect(await router.sourcesChanged()).toBe(false);
+
+        // An edited entry is a different server as far as the build can tell.
+        await write({ first: fake(a, { EXTRA: "1" }), second: fake(b) });
+        await router.refresh();
+        expect([await lines(a), await lines(b)]).toEqual([2, 1]);
+
+        // Forced is the caller saying the servers themselves may have moved.
+        await router.refresh({ force: true });
+        expect([await lines(a), await lines(b)]).toEqual([3, 2]);
+      } finally {
+        await router.close();
+      }
+    } finally {
+      await cleanup();
+    }
+  }, 60_000);
+
+  test("a reindex request reaches a router whose own files did not move", async () => {
+    const { dir, cleanup } = await sandbox({ import: [] });
+    const log = join(dir, "launches.log");
+    await rewrite(
+      process.env.AUTOROUTER_CONFIG!,
+      JSON.stringify({
+        import: [],
+        skillPaths: [],
+        selector: { mode: "off" },
+        servers: { fake: { command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: log } } },
+      }),
+    );
+    try {
+      const { Router } = await import("../src/router.ts");
+      const { requestReindex, isStale } = await import("../src/catalog/build.ts");
+      const other = await Router.create({ cwd: dir, force: true });
+      try {
+        expect(await lines(log)).toBe(1);
+        expect(await isStale(other.catalog, 3600)).toBe(false);
+
+        // `autorouter reindex`, or reindex: true in another session.
+        await requestReindex();
+        expect(await other.sourcesChanged()).toBe(true);
+        // No entry changed, and it is asked again anyway: that is the request.
+        expect(await other.refresh()).toBe(true);
+        expect(await lines(log)).toBe(2);
+        expect(await other.sourcesChanged()).toBe(false);
+
+        // The router that asks does not then see its own request as a change.
+        await other.reindex();
+        expect(await lines(log)).toBe(3);
+        expect(await other.sourcesChanged()).toBe(false);
+      } finally {
+        await other.close();
+      }
+    } finally {
+      await cleanup();
+    }
+  }, 60_000);
+});

@@ -192,6 +192,10 @@ function applyEnvOverrides(config: RouterConfig): void {
   if (env.AUTOROUTER_RESULTS_MODE) {
     config.resultsMode = env.AUTOROUTER_RESULTS_MODE as RouterConfig["resultsMode"];
   }
+  if (env.AUTOROUTER_WATCH_SEC) {
+    const n = Number.parseFloat(env.AUTOROUTER_WATCH_SEC);
+    if (Number.isFinite(n) && n >= 0) config.watchSec = n;
+  }
   if (env.AUTOROUTER_SPILL_OVER_TOKENS) {
     const n = Number.parseInt(env.AUTOROUTER_SPILL_OVER_TOKENS, 10);
     if (Number.isFinite(n)) config.spillOverTokens = n;

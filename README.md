@@ -396,6 +396,32 @@ covers the same ground. Registering a stdio server means this machine will run
 that command from then on, so the first call only reports what would be
 registered; it takes a second call with `confirm: true` to write anything.
 
+### Sessions that are already running
+
+Every harness session runs its own router, and each one picks up a server
+however it was added — `autorouter add` in a terminal, an agent in another
+session, a hand edit of the config, a new grant from `autorouter login`:
+
+- A running router looks for a changed config, grant or reindex request every
+  few seconds (`"watchSec"`, default 5; a look is a stat of each source file,
+  about a millisecond). On a change it rebuilds and sends
+  `tools/list_changed`, so a host that honours it (Claude Code, Copilot,
+  opencode) sees the new server's name in `find_capabilities` without anyone
+  searching first.
+- A host that ignores that notification (Codex, Gemini) gets the same result on
+  its next `find_capabilities`, `describe_capability` or `call_capability`:
+  each checks before answering, so an id from a server added a moment ago
+  resolves.
+- The next search result says what arrived: `[autorouter] linear was added: 23
+  capabilities`, or that it was added and could not be indexed, with the reason.
+- Only the servers the edit touched are connected to. The rest keep what they
+  listed, so adding one server does not restart twenty in every open session.
+
+What no file records needs asking for: a server that was down when it was
+indexed, or one that has grown a tool since. `autorouter reindex` asks every
+server again and reaches every running session; from inside one, the agent
+passes `reindex: true` to `find_capabilities` and gets the same thing.
+
 ## Configuration
 
 `autorouter.json` — looked up at `$AUTOROUTER_CONFIG`, `./.autorouter.json`,
@@ -416,6 +442,7 @@ registered; it takes a second call with `confirm: true` to write anything.
   "autoAdopt": true, // move servers added to a harness behind the router
   "autoAdoptProject": true, // route the current repo's .mcp.json servers and skills
   "allowAddServer": false, // expose the add_server tool to the model
+  "watchSec": 5, // how often a running session looks for config changes; 0 = only on a request
   "promptMode": "commands", // slash commands: "all" | "commands" | "none"
   "activation": "lazy", // promote to a real tool: "eager" | "lazy" | "off"
   "spillOverTokens": 3000, // larger results are saved, not inlined
@@ -433,7 +460,7 @@ registered; it takes a second call with `confirm: true` to write anything.
 
 Env overrides (`AUTOROUTER_IMPORT`, `AUTOROUTER_SELECTOR_MODEL`,
 `AUTOROUTER_SELECTOR_MODE`, `AUTOROUTER_PROMPT_MODE`, `AUTOROUTER_ACTIVATION`,
-`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`,
+`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`, `AUTOROUTER_WATCH_SEC`,
 `AUTOROUTER_EMBEDDINGS_PROVIDER`, `AUTOROUTER_RESULTS_MODE`,
 `AUTOROUTER_SPILL_OVER_TOKENS`, …) let each harness
 pin its own behaviour without a shared global file. `AUTOROUTER_HOME` redirects
@@ -607,7 +634,7 @@ autorouter call mcp:deployments/get_logs --args '{"lines":50}'
 autorouter list --kind skill
 autorouter doctor
 autorouter audit --days 14                          # the per-call bill from transcripts
-autorouter reindex
+autorouter reindex                                  # every server again, in every running session
 
 autorouter add linear --url https://mcp.linear.app/mcp
 autorouter add foo -- npx -y foo-mcp

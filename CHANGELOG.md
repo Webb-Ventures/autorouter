@@ -8,6 +8,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Running sessions pick up new servers on their own. A `serve` process looks
+  for a changed config, grant or reindex request every few seconds
+  (`watchSec`, default 5, `AUTOROUTER_WATCH_SEC`; 0 turns it off), rebuilds,
+  and sends `tools/list_changed`, so a server added from a terminal or by an
+  agent in another session shows up in an idle session. Before, a session
+  noticed only when it happened to search.
+- `find_capabilities` takes `reindex: true`, the in-session `autorouter
+  reindex`: every server is asked again, for a server that was down or signed
+  out when it was indexed. It and `autorouter reindex` now reach every running
+  session, not just the process that ran them.
+- The next search after a change says which servers were added or removed, and
+  why one that was added could not be indexed.
+- `describe_capability` and `call_capability` check for a changed config when
+  given an id the catalog does not hold, so a host that ignores
+  `tools/list_changed` can use a new server's tools by id straight away.
+
+### Changed
+
+- A rebuild set off by an edited config connects only to the servers whose
+  entry or grant changed; the rest keep what they listed. A full pass still
+  happens on age (`cacheTtlSec`) and on any reindex.
+
 - Local HTTP servers the router starts itself. An http entry can carry a
   `start` block (`command`, `args`, `env`, `cwd`, `readyTimeoutSec`); the first
   router that needs the server launches it detached and every other session
