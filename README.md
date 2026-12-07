@@ -98,6 +98,32 @@ costs a Claude Code session nothing. Every removal is backed up verbatim to
 `~/.autorouter/adopted/` before anything is written;
 `autorouter restore --target claude` puts it back byte for byte.
 
+### More than one Claude Code install
+
+Claude Code reads everything from one config dir: `~/.claude`, or
+`$CLAUDE_CONFIG_DIR` when that is set. The router follows the same rule for
+`settings.json`, `skills/`, `plugins/`, transcripts (`projects/`) and
+`CLAUDE.md`. It also follows Claude Code's rule for the state file that holds
+`mcpServers`: that file is `~/.claude.json` for the default install, but
+`$CLAUDE_CONFIG_DIR/.claude.json` inside the dir for any other. A router
+launched by `CLAUDE_CONFIG_DIR=~/.claude-work claude` indexes that install's
+skills and servers, keeps its own catalog, and `adopt`/`restore` edit that
+install.
+
+To adopt several installs in one command, name them, or let the router find
+every `~/.claude*` dir holding a `settings.json` or `.claude.json`:
+
+```sh
+autorouter adopt --target claude --all-claude-dirs --dry-run
+autorouter adopt --target claude --config-dir ~/.claude-work --config-dir ~/.claude-alt
+autorouter restore --target claude --all-claude-dirs   # each install's own latest backup
+```
+
+`--keep`, `--keep-skill`, `--keep-plugin`, `--servers-only` and `--dry-run` apply
+to every install named. Each install gets its own backup, and `restore` undoes
+each install separately. `doctor` lists every install, says whether the router
+is registered in it, and shows what each still loads.
+
 Doctor also reports what costs context but no `adopt` can move. It only reports
 and suggests; it never edits these:
 
@@ -238,7 +264,7 @@ skills are searchable but not republished by default, because the prompt list
 that would carry them is permanent context — see [Slash commands](#slash-commands).
 
 Harness configs are imported rather than duplicated: `~/.claude.json` (global and
-per-project) and the repo's `.mcp.json` (see [Repo skills and servers](#repo-skills-and-servers)), `~/.codex/config.toml`, `~/.cursor/mcp.json`,
+per-project; `$CLAUDE_CONFIG_DIR/.claude.json` under another install) and the repo's `.mcp.json` (see [Repo skills and servers](#repo-skills-and-servers)), `~/.codex/config.toml`, `~/.cursor/mcp.json`,
 `~/.vscode/mcp.json`, and installed Claude Code plugins. While the
 cmux terminal is running, its Computer Use server
 (`cmux-cua`) is picked up too, since cmux injects it per session rather than
@@ -305,6 +331,57 @@ The entry is saved before the connection is checked, because the usual reason a
 new server does not answer is that it has no OAuth grant yet — and
 `autorouter login <name>` needs the entry to exist before it can authorize it.
 
+### A local HTTP server the router starts for you
+
+Some servers are meant to run as one long-lived HTTP process on a fixed port —
+[Workspace MCP](https://workspacemcp.com/quick-start) is one. Every harness runs
+its own router, so "start it" cannot mean each of them spawning a copy. Give the
+entry a URL _and_ a command, and the router runs it as a shared service:
+
+```sh
+autorouter add workspace --url http://localhost:8000/mcp \
+  --env GOOGLE_OAUTH_CLIENT_ID=… --env GOOGLE_OAUTH_CLIENT_SECRET=… \
+  --env OAUTHLIB_INSECURE_TRANSPORT=1 \
+  -- uvx workspace-mcp --transport streamable-http --tool-tier core
+```
+
+which writes this, and you can write it by hand just as well:
+
+```jsonc
+"servers": {
+  "workspace": {
+    "url": "http://localhost:8000/mcp",
+    "start": {
+      "command": "uvx",
+      "args": ["workspace-mcp", "--transport", "streamable-http", "--tool-tier", "core"],
+      "env": { "GOOGLE_OAUTH_CLIENT_ID": "…", "GOOGLE_OAUTH_CLIENT_SECRET": "…" },
+      "cwd": "~/somewhere",       // optional
+      "readyTimeoutSec": 60        // optional; how long the port may take to answer
+    }
+  }
+}
+```
+
+- **Started once.** The first router that needs the server launches it detached
+  and waits for the port; every other session — Claude Code, Codex, Cursor, the
+  CLI — finds it answering and connects to the same process. It outlives the
+  session that started it. A server already listening on that port, started by
+  you or a launch agent, is simply used.
+- **Restarted when you edit it.** Change `start` and the next use replaces the
+  running process. `autorouter start <name>` starts it now rather than on first
+  use, which is the quickest way to see whether it boots; `autorouter stop
+  <name>` stops it by hand; `remove` stops it
+  too. A connection that finds the server gone starts it again and retries.
+- **Env.** The command inherits the router's environment plus `env`. A value
+  written as `${NAME}` is read from the router's environment at launch instead
+  of being stored — but a harness opened from the Dock has no shell variables,
+  so a literal value is what works everywhere.
+- **When it fails**, the error carries the tail of the server's output; the full
+  log is `~/.autorouter/managed/<host>-<port>.log`.
+- **Router config only.** `start` is ignored in harness configs and in a repo's
+  `.mcp.json`, and dropped on adoption: an http entry there is trusted because
+  it runs nothing, and this must not become a way around that.
+
 **You can also just use the harness.** `claude mcp add foo …` still works: a
 running router notices the harness config changed, moves the entry into its own
 config with the usual backup, and tells you on the next search. So there is no
@@ -319,6 +396,32 @@ covers the same ground. Registering a stdio server means this machine will run
 that command from then on, so the first call only reports what would be
 registered; it takes a second call with `confirm: true` to write anything.
 
+### Sessions that are already running
+
+Every harness session runs its own router, and each one picks up a server
+however it was added — `autorouter add` in a terminal, an agent in another
+session, a hand edit of the config, a new grant from `autorouter login`:
+
+- A running router looks for a changed config, grant or reindex request every
+  few seconds (`"watchSec"`, default 5; a look is a stat of each source file,
+  about a millisecond). On a change it rebuilds and sends
+  `tools/list_changed`, so a host that honours it (Claude Code, Copilot,
+  opencode) sees the new server's name in `find_capabilities` without anyone
+  searching first.
+- A host that ignores that notification (Codex, Gemini) gets the same result on
+  its next `find_capabilities`, `describe_capability` or `call_capability`:
+  each checks before answering, so an id from a server added a moment ago
+  resolves.
+- The next search result says what arrived: `[autorouter] linear was added: 23
+  capabilities`, or that it was added and could not be indexed, with the reason.
+- Only the servers the edit touched are connected to. The rest keep what they
+  listed, so adding one server does not restart twenty in every open session.
+
+What no file records needs asking for: a server that was down when it was
+indexed, or one that has grown a tool since. `autorouter reindex` asks every
+server again and reaches every running session; from inside one, the agent
+passes `reindex: true` to `find_capabilities` and gets the same thing.
+
 ## Configuration
 
 `autorouter.json` — looked up at `$AUTOROUTER_CONFIG`, `./.autorouter.json`,
@@ -327,7 +430,11 @@ registered; it takes a second call with `confirm: true` to write anything.
 ```jsonc
 {
   "import": ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
-  "servers": { "custom": { "command": "…", "args": [] } },
+  "servers": {
+    "custom": { "command": "…", "args": [] },
+    // a local http server the router starts once and every session shares
+    "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
+  },
   "skillPaths": ["~/.claude/skills", ".claude/skills"],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
@@ -335,6 +442,7 @@ registered; it takes a second call with `confirm: true` to write anything.
   "autoAdopt": true, // move servers added to a harness behind the router
   "autoAdoptProject": true, // route the current repo's .mcp.json servers and skills
   "allowAddServer": false, // expose the add_server tool to the model
+  "watchSec": 5, // how often a running session looks for config changes; 0 = only on a request
   "promptMode": "commands", // slash commands: "all" | "commands" | "none"
   "activation": "lazy", // promote to a real tool: "eager" | "lazy" | "off"
   "spillOverTokens": 3000, // larger results are saved, not inlined
@@ -352,11 +460,13 @@ registered; it takes a second call with `confirm: true` to write anything.
 
 Env overrides (`AUTOROUTER_IMPORT`, `AUTOROUTER_SELECTOR_MODEL`,
 `AUTOROUTER_SELECTOR_MODE`, `AUTOROUTER_PROMPT_MODE`, `AUTOROUTER_ACTIVATION`,
-`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`,
+`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`, `AUTOROUTER_WATCH_SEC`,
 `AUTOROUTER_EMBEDDINGS_PROVIDER`, `AUTOROUTER_RESULTS_MODE`,
 `AUTOROUTER_SPILL_OVER_TOKENS`, …) let each harness
 pin its own behaviour without a shared global file. `AUTOROUTER_HOME` redirects
-every home-relative path, for tests and containers.
+every home-relative path, for tests and containers. Under it, a
+`CLAUDE_CONFIG_DIR` pointing outside that home is ignored, so a test run can
+never reach a real install.
 
 ## Slash commands
 
@@ -524,16 +634,20 @@ autorouter call mcp:deployments/get_logs --args '{"lines":50}'
 autorouter list --kind skill
 autorouter doctor
 autorouter audit --days 14                          # the per-call bill from transcripts
-autorouter reindex
+autorouter reindex                                  # every server again, in every running session
 
 autorouter add linear --url https://mcp.linear.app/mcp
 autorouter add foo -- npx -y foo-mcp
+autorouter add ws --url http://localhost:8000/mcp --env K=V -- uvx workspace-mcp --transport streamable-http
+autorouter start ws                                 # start it now instead of on first use
+autorouter stop ws                                  # stop a server the router started
 autorouter remove linear
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
 autorouter adopt --target claude --servers-only     # skip skills and plugins
 autorouter adopt --target claude --keep project-tools --keep-plugin ui-toolkit
 autorouter restore --target claude                  # undo the most recent adopt
+autorouter adopt --target claude --all-claude-dirs  # every ~/.claude* install (or --config-dir D, repeatable)
 autorouter adopt --project                          # route this repo's .mcp.json servers and skills
 autorouter restore --project                        # take that back
 autorouter approve playwright                       # let the router launch a repo stdio server
@@ -546,6 +660,7 @@ autorouter login                                    # which servers need a grant
 autorouter login remote-server                      # authorize one (opens a browser)
 autorouter login remote-server --device             # headless: enter a code elsewhere
 autorouter login remote-server --no-reindex         # authorize, index later
+autorouter login local-server -- railway login      # local server: run its own sign-in
 autorouter logout remote-server                     # forget a stored grant
 ```
 
@@ -598,9 +713,10 @@ server that already had a grant both change nothing, so neither pays for an
 index rebuild.
 
 Registration is RFC 7591 dynamic client registration, so there is no app to
-create first. Tokens live in `~/.autorouter/oauth/<server>.json` at `0600` and
+create first (for a server that has none, name your own app in the entry's
+[`oauth` block](#oauth-settings-in-the-server-entry)). Tokens live in `~/.autorouter/oauth/<server>.json` at `0600` and
 are refreshed automatically; `logout` deletes them. The loopback redirect uses a
-fixed port (33418, `--port` or `$AUTOROUTER_OAUTH_PORT` to change it) because the
+fixed port (33418; `--port`, `oauth.callbackPort` or `$AUTOROUTER_OAUTH_PORT` to change it) because the
 redirect URI is baked into the registration a provider stores — a grant obtained
 on one port cannot be refreshed from another.
 
@@ -662,6 +778,101 @@ Until a server has a grant, `adopt` refuses to move it or to disable the plugin
 that supplies it. Moving a server the router cannot reach would delete a working
 capability, so `doctor` and `adopt` both print the exact `login` command instead.
 
+### OAuth settings in the server entry
+
+An http server's entry can carry the same `oauth` block Claude Code reads from
+`.mcp.json` and `~/.claude.json`, and the router honours it wherever the entry
+came from — its own config, a harness config, a plugin, or a repo's `.mcp.json`:
+
+```json
+{
+  "servers": {
+    "gmail": {
+      "url": "https://gmailmcp.googleapis.com/mcp/v1",
+      "oauth": {
+        "clientId": "1234-abc.apps.googleusercontent.com",
+        "clientSecret": "${GMAIL_CLIENT_SECRET}",
+        "callbackPort": 8080,
+        "scopes": "https://www.googleapis.com/auth/gmail.readonly"
+      }
+    }
+  }
+}
+```
+
+| field | what it does |
+|---|---|
+| `clientId` | The OAuth app to use, for servers without dynamic client registration. Same as `login --client-id`, without retyping it. |
+| `clientSecret` | That app's secret, if it has one. `${VAR}` is expanded, and `login` stops with the variable's name if it is not set. |
+| `callbackPort` | The loopback port for the redirect, to match a redirect URI you registered. `--port` overrides it for one run. |
+| `authServerMetadataUrl` | Authorization server metadata to use instead of the discovery chain. Must be `https://`. Its `scopes_supported` replaces what the server advertises. |
+| `scopes` | Pins what a login requests, as one space-separated string. |
+| `authorizationParams` | Extra query parameters for the authorize request, e.g. `{ "access_type": "offline" }`. Not a Claude Code field. The parameters the flow owns (`client_id`, `redirect_uri`, `state`, `scope`, `resource`, `response_type`, the PKCE pair) cannot be set here. |
+
+Google issues a refresh token only when the authorize request carries
+`access_type=offline`, and on a repeat consent only with `prompt=consent` too,
+so the router adds both whenever the authorization endpoint is
+`accounts.google.com`. Without them the grant expires in an hour and has to be
+obtained again by hand. `authorizationParams` overrides either one. A grant
+made before this needs one `autorouter login <server> --force` to pick up a
+refresh token.
+
+With a `clientId` in the entry, `autorouter login gmail` needs no flags, and
+background connections refresh with the same client. The configured client
+outranks one stored by an earlier registration, so after adding or changing it,
+run `login --force`. A `--client-id` that contradicts the entry is refused
+rather than quietly used for one run.
+
+`clientSecret` is the one difference from Claude Code, which keeps the secret
+in the system keychain. The router does not read another program's keychain, so
+it takes the secret from the entry, or from `login --client-secret` when you
+would rather it were not in the file — that copy is stored with the tokens at
+`0600` and used only for the configured `clientId`.
+
+`scopes` is a pin, not a default. A login requests exactly that set whatever
+the server advertises, plus `offline_access` when the server offers it, so the
+grant can be refreshed. `--read-only` narrows inside the pin, `--all-scopes`
+cannot widen past it, and `--scopes` still overrides it for one run. Editing
+the pin takes effect on the next `login --force`; when a call then fails for
+want of a scope, the error names the pin as the thing to change.
+
+### Local (stdio) servers
+
+A local server has no grant for the router to hold. It keeps its own
+credentials wherever its vendor put them and signs in on its own terms: a
+companion command (`railway login`, `firebase login`), or a browser flow it
+starts the first time it runs. The router launches servers in the background
+with their output captured, which is the one place neither can happen — so
+`login` does it in your terminal instead:
+
+```sh
+autorouter login railway -- railway login   # run the sign-in command, then check the server starts
+autorouter login gmail                      # no command: start it in the foreground and wait
+```
+
+With a command, `login` runs it attached to the terminal (with the server's own
+`env` and `cwd`, so it signs in to the profile the server reads), and stops
+there if it fails. Without one, it starts the server with its stderr visible and
+waits up to five minutes for it to answer, which is enough to finish a sign-in
+the server opens by itself. Either way a server that answers is followed by the
+same reindex as an OAuth login.
+
+To avoid retyping the command, keep it on the entry in the router's config:
+
+```json
+{ "servers": { "railway": { "command": "railway", "args": ["mcp"], "login": ["railway", "login"] } } }
+```
+
+`login` is read from the router's own config only. A repo's `.mcp.json` is
+approved by pinning its command and arguments, so a `login` key there is
+ignored rather than run.
+
+The router stores nothing for these servers, so there is nothing for `logout`
+to forget (use the server's own sign-out) and the scope flags (`--read-only`,
+`--scopes`, `--device`, …) are refused rather than silently dropped. A server
+that starts is all the router can verify; whether it is signed in is something
+only its tools can say.
+
 ## The trade-off, stated plainly
 
 Routing means your host's permission prompt sees `call_capability`, not
@@ -672,7 +883,8 @@ spelled out and requires the model to re-issue with `confirm: true`; and every
 result is prefixed with the resolved `server/tool` so the transcript stays
 auditable.
 
-Adopting skills and plugins edits `~/.claude/settings.json`, a file you also edit
+Adopting skills and plugins edits `~/.claude/settings.json` (or the install's own
+`settings.json`), a file you also edit
 by hand. The whole file is backed up verbatim alongside the server moves and
 `restore` rewrites it byte for byte, but it is a shared file and worth knowing
 about. Hidden skills default to `name-only` for the same reason: Claude can

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tokensOf } from "../src/util/compact.ts";
 import { FIXTURE, SERVE, fake } from "./support.ts";
 
@@ -131,13 +132,20 @@ describe("serve over stdio", () => {
     }
   }, 30_000);
 
-  test("the whole exposed surface stays under 600 tokens", async () => {
+  /**
+   * The fixed part of the surface: this catalog has one server and no skills.
+   * It was under 600 until the instructions and find_capabilities' description
+   * began saying when to search; the model never used the router without that.
+   * The server and skill names come on top and are bounded separately (see
+   * "stay within the host's limit" below).
+   */
+  test("the whole exposed surface stays under 700 tokens", async () => {
     const { client, cleanup } = await connect("claude-code", "2.1.240");
     try {
       const { tools } = await client.listTools();
       const approx =
         tools.reduce((n, t) => n + JSON.stringify(t).length, 0) + (client.getInstructions() ?? "").length;
-      expect(Math.ceil(approx / 4)).toBeLessThan(600);
+      expect(Math.ceil(approx / 4)).toBeLessThan(700);
     } finally {
       await cleanup();
     }
@@ -605,6 +613,151 @@ describe("auto-adopt inside a running server", () => {
   }, 40_000);
 });
 
+describe("servers added while a session is running", () => {
+  /** A serve process over a scratch dir the test keeps writing to. */
+  async function session(dir: string, clientName: string, env: Record<string, string> = {}) {
+    const client = new Client({ name: clientName, version: "2.1.240" }, { capabilities: {} });
+    let listChanged = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      listChanged++;
+    });
+    await client.connect(
+      new StdioClientTransport({
+        ...SERVE,
+        env: {
+          ...process.env,
+          AUTOROUTER_CONFIG: join(dir, "autorouter.json"),
+          AUTOROUTER_CACHE_DIR: join(dir, "cache"),
+          AUTOROUTER_HOME: dir,
+          ...env,
+        },
+        stderr: "ignore",
+      }),
+    );
+    return { client, listChanged: () => listChanged };
+  }
+
+  const logged = (log: string) => ({ ...fake(), env: { FAKE_MCP_LAUNCH_LOG: log } });
+  const config = (dir: string, servers: Record<string, unknown>) =>
+    writeFile(
+      join(dir, "autorouter.json"),
+      JSON.stringify({ import: [], skillPaths: [], selector: { mode: "off" }, servers }),
+    );
+  const lines = async (path: string) => (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+  async function until(what: () => boolean | Promise<boolean>, ms = 15_000): Promise<boolean> {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await what()) return true;
+    return false;
+  }
+
+  /**
+   * Nothing here searches before the server is expected to be there. That is
+   * the case the watch exists for: `autorouter add` in a terminal, or an agent
+   * in another session, while this one sits idle.
+   */
+  test("an idle session picks one up and tells the host its tools changed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-watch-"));
+    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    const { client, listChanged } = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
+    try {
+      const find = async () =>
+        (await client.listTools()).tools.find((t) => t.name === "find_capabilities")!.description!;
+      expect(await find()).not.toContain("late");
+      const before = listChanged();
+
+      await config(dir, { fake: logged(join(dir, "fake.log")), late: logged(join(dir, "late.log")) });
+      expect(await until(() => listChanged() > before)).toBe(true);
+      // The name is how the model learns the server exists at all.
+      expect(await find()).toContain("late");
+      // The others were not launched again to learn that.
+      expect(await lines(join(dir, "fake.log"))).toBe(1);
+
+      const res: any = await client.callTool({
+        name: "find_capabilities",
+        arguments: { query: "list database backups", server: "late" },
+      });
+      expect(res.content[0].text).toContain("[autorouter] late was added: ");
+      expect(res.content[0].text).toContain("mcp:late/list_backups");
+      // Said once.
+      const again: any = await client.callTool({ name: "find_capabilities", arguments: { query: "list database backups" } });
+      expect(again.content[0].text).not.toContain("was added");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("a host that never re-lists its tools still gets it on the next call, by id", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-miss-"));
+    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    // Codex ignores tools/list_changed; with the watch off, nothing but this
+    // call can notice the edit.
+    const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    try {
+      await config(dir, { fake: logged(join(dir, "fake.log")), late: logged(join(dir, "late.log")) });
+      const res: any = await client.callTool({
+        name: "call_capability",
+        arguments: { id: "mcp:late/list_backups", arguments: {} },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(JSON.stringify(res.content)).not.toContain("No capability with id");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("a server that was added but cannot start is reported, not silently absent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-broken-"));
+    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    try {
+      await config(dir, {
+        fake: logged(join(dir, "fake.log")),
+        broken: { command: "autorouter-no-such-binary" },
+      });
+      const res: any = await client.callTool({ name: "find_capabilities", arguments: { query: "list database backups" } });
+      expect(res.content[0].text).toContain("[autorouter] broken was added but could not be indexed");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("reindex: true asks every server again, here and in the other sessions", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-reindex-"));
+    const log = join(dir, "fake.log");
+    await config(dir, { fake: logged(log) });
+    const a = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    const b = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
+    try {
+      // Both are up and settled; the second may have started from the first's cache.
+      await a.client.callTool({ name: "find_capabilities", arguments: { query: "anything" } });
+      await b.client.callTool({ name: "find_capabilities", arguments: { query: "anything" } });
+      const before = await lines(log);
+
+      const res: any = await a.client.callTool({
+        name: "find_capabilities",
+        arguments: { query: "list database backups", reindex: true },
+      });
+      expect(res.content[0].text).toContain("[autorouter] Reindexed: ");
+      expect(res.content[0].text).toContain("mcp:fake/list_backups");
+      // No file of b's moved; the request alone reaches it.
+      expect(await until(async () => (await lines(log)) >= before + 2)).toBe(true);
+
+      // A model that sets the flag on every search does not reconnect each time.
+      const settled = await lines(log);
+      const again: any = await a.client.callTool({ name: "find_capabilities", arguments: { query: "", reindex: true } });
+      expect(again.content[0].text).toContain("not repeated");
+      await sleep(600);
+      expect(await lines(log)).toBe(settled);
+    } finally {
+      await a.client.close();
+      await b.client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe("large results", () => {
   /** Like connect(), but leaves the scratch dir in place until the test is done with it. */
   async function open(clientName: string, overrides: Record<string, unknown> = {}) {
@@ -782,4 +935,54 @@ describe("instructions", () => {
       await off.cleanup();
     }
   }, 30_000);
+
+  /**
+   * "Search before deciding something can't be done" never fired: the model
+   * had no way to know a given service or skill was behind the router, so it
+   * worked around it. The names are what connect a request to a search.
+   */
+  test("name what is behind the router and say when to search", async () => {
+    const { client, cleanup } = await connect("claude-code", "2.1.240");
+    try {
+      const text = client.getInstructions() ?? "";
+      expect(text).toContain("Call find_capabilities first");
+      expect(text).toContain("servers or plugins: fake");
+      expect(text).toContain("before telling the user something can't be done");
+      // Hosts truncate long server instructions (Claude Code at about 2,000 characters).
+      expect(text.length).toBeLessThan(2048);
+      const { tools } = await client.listTools();
+      expect(tools.find((t) => t.name === "find_capabilities")!.description).toContain("Servers: fake.");
+    } finally {
+      await cleanup();
+    }
+  }, 30_000);
+
+  test("stay within the host's limit however large the catalog is", async () => {
+    const { instructionsFor } = await import("../src/server/index.ts");
+    const { inventoryOf, clipNames } = await import("../src/router.ts");
+    const caps: any[] = [];
+    for (let i = 0; i < 300; i++) {
+      caps.push({ id: `mcp:server-number-${i}/t`, kind: "tool", name: "t", server: `server-number-${i}` });
+      caps.push({ id: `skill:s${i}-skill`, kind: "skill", name: `s${i}-skill` });
+    }
+    const inventory = inventoryOf(caps);
+    expect(inventory.servers).toMatch(/^server-number-0, .* \+\d+ more$/);
+    expect(inventory.skills).toMatch(/^s0-skill, .* \+\d+ more$/);
+    // A family of skills is one entry, so it cannot crowd out the rest, and a
+    // plugin's "plugin:server" is listed under the plugin's name once.
+    const folded = inventoryOf([
+      ...["cf-a", "cf-b", "cf-c", "docx"].map((name) => ({ id: `skill:${name}`, kind: "skill", name })),
+      { id: "mcp:dd/t", kind: "tool", name: "t", server: "dd" },
+      { id: "mcp:dd:mcp/t", kind: "tool", name: "t", server: "dd:mcp" },
+    ] as any[]);
+    expect(folded).toEqual({ servers: "dd", skills: "cf*, docx" });
+    expect(instructionsFor("lazy", inventory).length).toBeLessThan(2048);
+    // Nothing to name: no empty bullets, and the catch-all still stands.
+    const bare = instructionsFor("off");
+    expect(bare).not.toContain("servers or plugins");
+    expect(bare).toContain("touches any outside system");
+    expect(clipNames(["a", "a", "b"], 100)).toBe("a, b");
+    // One name is always kept, even past the budget.
+    expect(clipNames(["a-very-long-name", "b"], 4)).toBe("a-very-long-name +1 more");
+  });
 });

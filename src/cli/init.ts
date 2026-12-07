@@ -3,7 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ensureDir, readText, writeText } from "../util/fs.ts";
 import { suggestModel } from "../selector/backends.ts";
-import { homeDir, stripJsonComments } from "../util/paths.ts";
+import { claudeInstall, claudeSettingsPath, homeDir, stripJsonComments } from "../util/paths.ts";
 import { resolveConfig } from "../config/resolve.ts";
 import { ResultStore } from "../server/spill.ts";
 
@@ -44,7 +44,7 @@ export async function runInit(opts: {
 
   switch (opts.harness) {
     case "claude":
-      notes.push(await writeJsonServer(join(homeDir(), ".claude.json"), "mcpServers", opts, env));
+      notes.push(await writeJsonServer(claudeInstall().claudeJson, "mcpServers", opts, env));
       break;
     case "cursor":
       notes.push(await writeJsonServer(join(homeDir(), ".cursor", "mcp.json"), "mcpServers", opts, env));
@@ -74,7 +74,7 @@ async function offerResultsReadRule(yes: boolean): Promise<string> {
   const resolved = await resolveConfig(process.cwd());
   const dir = new ResultStore(resolved.config, resolved.cwd).rootDir;
   const rule = `Read(${readRulePath(dir)}/**)`;
-  const path = join(homeDir(), ".claude", "settings.json");
+  const path = claudeSettingsPath();
   const text = (await readText(path)) ?? "{}";
   let settings: any;
   try {
@@ -177,7 +177,7 @@ async function writeCodexServer(
  */
 async function writePrimer(harness: Harness): Promise<string> {
   const targets: Record<Harness, string> = {
-    claude: join(homeDir(), ".claude", "CLAUDE.md"),
+    claude: join(claudeInstall().dir, "CLAUDE.md"),
     codex: join(homeDir(), ".codex", "AGENTS.md"),
     cursor: join(process.cwd(), ".cursor", "rules", "autorouter.mdc"),
     vscode: join(process.cwd(), ".github", "copilot-instructions.md"),
@@ -226,10 +226,23 @@ async function removePrimer(path: string, current: string): Promise<string> {
 const PRIMER = `<!-- autorouter -->
 ## Capability router
 
-Most tools, skills and MCP servers are behind \`find_capabilities\`: search it by
-goal before deciding a task can't be done, then run a hit with
-\`call_capability\`. Install MCP servers with \`autorouter add\`, not the harness's
-own command, which loads every tool into context.
+The \`autorouter\` MCP server holds most of the tools, skills and MCP servers on
+this machine. They are not in your tool list and nothing else lists them; the
+description of its \`find_capabilities\` tool names the servers and skills
+available now.
+
+Call \`find_capabilities\` first, with the goal in plain words (for example
+"open issues assigned to me"), whenever a task involves one of those servers or
+skills, or any other outside system or specialised workflow: an issue tracker,
+a database, a browser, email or calendar, a cloud deploy, a document format. Do
+this before falling back to a shell command or a web fetch, and before telling
+the user something can't be done.
+
+Run a hit with \`call_capability\`. \`describe_capability\` returns a full
+schema, or a skill's instructions; reading them is how a skill runs.
+
+Install MCP servers with \`autorouter add\`, not the harness's own command, which
+loads every tool into context.
 <!-- /autorouter -->`;
 
 async function promptModel(harness: Harness, suggested: string | null): Promise<string | null> {

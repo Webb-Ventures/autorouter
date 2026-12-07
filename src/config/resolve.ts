@@ -1,10 +1,10 @@
 import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG, type RouterConfig, type ServerEntry } from "./types.ts";
-import { homeDir, absPath, readJson } from "../util/paths.ts";
+import { homeDir, absPath, readJson, claudeInstall, claudeSettingsPath, type ClaudeInstall } from "../util/paths.ts";
 import { loadClaude } from "./adapters/claude.ts";
 import { loadCursor, loadVscode } from "./adapters/cursor.ts";
 import { loadCodex } from "./adapters/codex.ts";
-import { loadPluginServers } from "./adapters/plugins.ts";
+import { installedPluginsPath, loadPluginServers } from "./adapters/plugins.ts";
 import { cmuxSocketPath, loadCmux } from "./adapters/cmux.ts";
 import { isSelfReference, normalizeServer, specKey } from "./adapters/shared.ts";
 import { mainCheckout } from "../workspace/trust.ts";
@@ -14,6 +14,8 @@ export type ResolvedConfig = {
   servers: ServerEntry[];
   configPath: string | null;
   cwd: string;
+  /** The Claude Code install whose servers, plugins and skills this reflects. */
+  install: ClaudeInstall;
   /**
    * Every file whose contents could change the server list, existing or not.
    *
@@ -29,16 +31,16 @@ export type ResolvedConfig = {
 };
 
 /** Config files each importer reads, for change detection. */
-function harnessSources(name: string, cwd: string): string[] {
+function harnessSources(name: string, cwd: string, install: ClaudeInstall): string[] {
   const home = homeDir();
   switch (name) {
     case "claude":
       // The settings files carry .mcp.json approvals, so they gate which
       // project servers are indexed and have to invalidate the catalog too.
       return [
-        join(home, ".claude.json"),
+        install.claudeJson,
         join(cwd, ".mcp.json"),
-        join(home, ".claude", "settings.json"),
+        claudeSettingsPath(install),
         join(cwd, ".claude", "settings.json"),
         join(cwd, ".claude", "settings.local.json"),
         join(home, ".autorouter", "approvals.json"),
@@ -50,7 +52,7 @@ function harnessSources(name: string, cwd: string): string[] {
     case "codex":
       return [join(home, ".codex", "config.toml"), join(cwd, ".codex", "config.toml")];
     case "plugins":
-      return [join(home, ".claude", "plugins", "installed_plugins.json")];
+      return [installedPluginsPath(install)];
     case "cmux":
       // Present only while cmux runs, so starting or quitting it re-indexes.
       return [cmuxSocketPath()];
@@ -76,7 +78,16 @@ function pruneUndefined<T extends object>(o: T | null | undefined): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
-export async function resolveConfig(cwd = process.cwd()): Promise<ResolvedConfig> {
+/**
+ * `install` picks the Claude Code install whose servers and plugins are read —
+ * the active one ($CLAUDE_CONFIG_DIR, else ~/.claude) unless a caller adopting
+ * several installs names another.
+ */
+export async function resolveConfig(
+  cwd = process.cwd(),
+  opts: { install?: ClaudeInstall } = {},
+): Promise<ResolvedConfig> {
+  const install = opts.install ?? claudeInstall();
   let user: Partial<RouterConfig> | null = null;
   let configPath: string | null = null;
   for (const candidate of configCandidates(cwd)) {
@@ -108,23 +119,27 @@ export async function resolveConfig(cwd = process.cwd()): Promise<ResolvedConfig
   const imported: ServerEntry[] = [];
   const sources: string[] = [];
   const loaders: Record<string, () => Promise<ServerEntry[]>> = {
-    claude: () => loadClaude(cwd),
+    claude: () => loadClaude(cwd, install),
     cursor: () => loadCursor(cwd),
     vscode: () => loadVscode(cwd),
     codex: () => loadCodex(cwd),
-    plugins: () => loadPluginServers(),
+    plugins: () => loadPluginServers(install),
     cmux: () => loadCmux(),
   };
+  // The importers read unrelated files, so they run concurrently. Their results
+  // are appended in `import` order all the same: that order decides which
+  // registration wins a dedupe and which name gets a "-2" suffix.
+  const loads: Promise<ServerEntry[]>[] = [];
   for (const name of config.import) {
-    const load = loaders[name];
+    // Own keys only: "constructor" in `import` would otherwise reach a
+    // prototype method, which the old in-loop try/catch happened to absorb.
+    const load = Object.prototype.hasOwnProperty.call(loaders, name) ? loaders[name] : undefined;
     if (!load) continue;
-    sources.push(...harnessSources(name, cwd));
-    try {
-      imported.push(...(await load()));
-    } catch {
-      // A broken harness config must not take the router down.
-    }
+    sources.push(...harnessSources(name, cwd, install));
+    // A broken harness config must not take the router down.
+    loads.push(load().catch(() => []));
   }
+  for (const entries of await Promise.all(loads)) imported.push(...entries);
 
   for (const [name, raw] of Object.entries(config.servers)) {
     const entry = normalizeServer(name, raw as any, "config");
@@ -138,7 +153,7 @@ export async function resolveConfig(cwd = process.cwd()): Promise<ResolvedConfig
     if (entry) imported.push(entry);
   }
 
-  return { config, servers: dedupeServers(imported), configPath, cwd, sources };
+  return { config, servers: dedupeServers(imported), configPath, cwd, install, sources };
 }
 
 /**
@@ -177,6 +192,10 @@ function applyEnvOverrides(config: RouterConfig): void {
   if (env.AUTOROUTER_RESULTS_MODE) {
     config.resultsMode = env.AUTOROUTER_RESULTS_MODE as RouterConfig["resultsMode"];
   }
+  if (env.AUTOROUTER_WATCH_SEC) {
+    const n = Number.parseFloat(env.AUTOROUTER_WATCH_SEC);
+    if (Number.isFinite(n) && n >= 0) config.watchSec = n;
+  }
   if (env.AUTOROUTER_SPILL_OVER_TOKENS) {
     const n = Number.parseInt(env.AUTOROUTER_SPILL_OVER_TOKENS, 10);
     if (Number.isFinite(n)) config.spillOverTokens = n;
@@ -188,21 +207,69 @@ function applyEnvOverrides(config: RouterConfig): void {
  * by launch command (not by name, since names differ across configs) and drop
  * anything that would re-launch this router.
  */
+function stable(m: Record<string, string> | undefined): string {
+  return JSON.stringify(Object.entries(m ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/**
+ * The launch command alone is not identity. The same command with a different
+ * environment (or the same URL with different headers) is a different server —
+ * one binary pointed at a production and a development database, say — and
+ * collapsing those sent calls to whichever was registered first.
+ */
+function dedupeKey(entry: ServerEntry): string {
+  return entry.transport === "http"
+    ? `${specKey(entry)}\u0000${stable(entry.headers)}`
+    : `${specKey(entry)}\u0000${stable(entry.env)}\u0000${entry.cwd ?? ""}`;
+}
+
 export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
   const byKey = new Map<string, ServerEntry>();
   const usedNames = new Set<string>();
   for (const entry of entries) {
     if (entry.disabled || isSelfReference(entry)) continue;
-    const key = specKey(entry);
+    const key = dedupeKey(entry);
     const existing = byKey.get(key);
     if (existing) {
-      // Prefer the shorter, more canonical name; record both origins.
-      if (entry.name.length < existing.name.length) {
+      // Two registrations of one URL are one server, and its OAuth settings are
+      // usually written in only one of them. Whichever name survives, the
+      // settings must: losing them here would send login back to dynamic
+      // registration for a server that was given a client precisely because it
+      // has none.
+      const oauth =
+        existing.transport === "http" && entry.transport === "http"
+          ? (existing.oauth ?? entry.oauth)
+          : undefined;
+      // Likewise a sign-in command. It is only ever read from the router's own
+      // config, which is processed after the harnesses, so the entry carrying
+      // it is the one being folded away whenever a harness lists the server too.
+      const login =
+        existing.transport === "stdio" && entry.transport === "stdio"
+          ? (existing.login ?? entry.login)
+          : undefined;
+      // And a `start` block, for the same reason: a harness cannot carry one,
+      // so the same URL listed there too is still the server the router runs.
+      const start =
+        existing.transport === "http" && entry.transport === "http"
+          ? (existing.start ?? entry.start)
+          : undefined;
+      // Prefer the shorter, more canonical name; record both origins. Not when
+      // another server already holds that name, or two entries end up sharing it.
+      if (entry.name.length < existing.name.length && !usedNames.has(entry.name)) {
         usedNames.delete(existing.name);
-        byKey.set(key, { ...entry, origin: `${existing.origin}+${entry.origin}` });
+        byKey.set(key, {
+          ...entry,
+          ...(oauth ? { oauth } : {}),
+          ...(login ? { login } : {}),
+          ...(start ? { start } : {}),
+          origin: `${existing.origin}+${entry.origin}`,
+        } as ServerEntry);
         usedNames.add(entry.name);
-      } else if (!existing.origin.includes(entry.origin)) {
-        existing.origin = `${existing.origin}+${entry.origin}`;
+      } else {
+        if (oauth && existing.transport === "http") existing.oauth = oauth;
+        if (login && existing.transport === "stdio") existing.login = login;
+        if (start && existing.transport === "http") existing.start = start;
+        if (!existing.origin.includes(entry.origin)) existing.origin = `${existing.origin}+${entry.origin}`;
       }
       continue;
     }

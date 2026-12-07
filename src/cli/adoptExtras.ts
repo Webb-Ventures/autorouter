@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { exists, readText, writeText } from "../util/fs.ts";
-import { homeDir, stripJsonComments } from "../util/paths.ts";
+import { claudeInstall, claudeSettingsPath, stripJsonComments, type ClaudeInstall } from "../util/paths.ts";
 import { listInstalledPlugins } from "../config/adapters/plugins.ts";
 import { collectSkills } from "../catalog/providers/skills.ts";
+import { readPluginContents, describeUnroutable } from "../config/adapters/pluginContents.ts";
 
 /**
  * Moving MCP servers behind the router only recovers part of the context.
@@ -46,14 +47,17 @@ type Settings = {
   enabledPlugins?: Record<string, unknown>;
 };
 
-export function settingsPath(): string {
-  return join(homeDir(), ".claude", "settings.json");
+/** The settings.json adopt edits: the given install's, else the active one's. */
+export function settingsPath(install: ClaudeInstall = claudeInstall()): string {
+  return claudeSettingsPath(install);
 }
 
 /**
  * A plugin is only safe to disable once the router can reach everything it
- * contributed. That means its MCP servers must already be adopted; otherwise
- * disabling the plugin deletes capabilities outright instead of routing them.
+ * contributed. That means its MCP servers must already be adopted, and it must
+ * contribute nothing the router has no equivalent for (LSP servers, hooks,
+ * agents, commands, ...); otherwise disabling the plugin deletes capabilities
+ * outright instead of routing them.
  */
 export async function planExtras(opts: {
   cwd: string;
@@ -65,16 +69,26 @@ export async function planExtras(opts: {
   routedServers: Set<string>;
   /** Servers the router could not connect to; their plugins must stay enabled. */
   unreachable?: Set<string>;
+  /** The Claude Code install to plan for (default: the active one). */
+  install?: ClaudeInstall;
 }): Promise<ExtrasPlan> {
-  const file = settingsPath();
+  const install = opts.install ?? claudeInstall();
+  const file = settingsPath(install);
   const settings = (await readSettings(file)) ?? {};
   const plan: ExtrasPlan = { file, skills: [], plugins: [], skipped: [] };
 
   const keepSkills = new Set(opts.keepSkills);
   const keepPlugins = new Set(opts.keepPlugins);
 
-  const plugins = await listInstalledPlugins();
-  const pluginByName = new Map(plugins.map((p) => [p.name, p]));
+  const plugins = await listInstalledPlugins(install);
+
+  // Skills the router can see, collected up front: a plugin may only be
+  // disabled for its skills when the router actually indexes them.
+  const { capabilities } = await collectSkills(opts.skillPaths, opts.cwd, { includePlugins: true, install });
+  const indexedSkills = new Map<string, number>();
+  for (const cap of capabilities) {
+    if (cap.origin === "plugin" && cap.server) indexedSkills.set(cap.server, (indexedSkills.get(cap.server) ?? 0) + 1);
+  }
 
   // Disable whole plugins first: a disabled plugin takes its own skills with
   // it, so listing those skills separately would be noise.
@@ -88,12 +102,25 @@ export async function planExtras(opts: {
       untouched.add(plugin.name);
       continue;
     }
+    const contents = await readPluginContents(plugin, install);
+    // LSP servers, hooks, agents, commands and the rest have no routed
+    // equivalent: disabling the plugin deletes them rather than moving them.
+    const lost = contents.unroutable.length ? describeUnroutable(contents.unroutable) : null;
     if (settings.enabledPlugins?.[plugin.key] === false) {
-      plan.skipped.push(`plugin ${plugin.name} (already disabled)`);
+      plan.skipped.push(
+        lost
+          ? `plugin ${plugin.name} (already disabled, but it contributes ${lost}, which the router cannot stand in for — ` +
+              `to get them back, set enabledPlugins["${plugin.key}"] to true in ${file})`
+          : `plugin ${plugin.name} (already disabled)`,
+      );
       disabledPluginNames.add(plugin.name);
       continue;
     }
-    const servers = await pluginServerNames(plugin.root);
+    if (lost) {
+      plan.skipped.push(`plugin ${plugin.name} (contributes ${lost}, which the router cannot stand in for)`);
+      continue;
+    }
+    const servers = contents.servers;
     // An unreachable server is one the router cannot stand in for. Disabling
     // its plugin would take away a server that currently works — the same
     // hazard the server-move path already refuses, applied one level up.
@@ -125,10 +152,19 @@ export async function planExtras(opts: {
       );
       continue;
     }
+    const skills = indexedSkills.get(plugin.name) ?? 0;
+    if (!servers.length && !skills) {
+      // Nothing for the router to take over, so disabling saves no context.
+      plan.skipped.push(`plugin ${plugin.name} (contributes no MCP servers or skills — nothing to route)`);
+      untouched.add(plugin.name);
+      continue;
+    }
     plan.plugins.push({
       id: plugin.key,
       name: plugin.name,
-      reason: servers.length ? `${servers.length} server(s) already routed` : "skills only",
+      reason: servers.length
+        ? `${servers.length} server(s) already routed${skills ? `, ${skills} skill(s) indexed` : ""}`
+        : `skills only — the router indexes its ${skills} skill(s)`,
     });
     disabledPluginNames.add(plugin.name);
   }
@@ -138,7 +174,6 @@ export async function planExtras(opts: {
   // user settings: a project skill hidden here would hide every same-named
   // skill in every repo. Project skills are hidden per repo instead
   // (workspace/project.ts).
-  const { capabilities } = await collectSkills(opts.skillPaths, opts.cwd, { includePlugins: true });
   for (const cap of capabilities) {
     if (cap.origin === "project") continue;
     if (cap.server && (disabledPluginNames.has(cap.server) || untouched.has(cap.server))) continue;
@@ -154,7 +189,25 @@ export async function planExtras(opts: {
   return plan;
 }
 
+/**
+ * Throws when the settings file exists but cannot be parsed.
+ *
+ * readSettings() reports that as "no settings", which is right for planning
+ * and wrong for writing: the file was then replaced by one holding only the
+ * two keys set here, dropping its hooks and permissions.
+ */
+export async function assertSettingsWritable(file: string): Promise<void> {
+  const text = await readText(file);
+  if (!text?.trim()) return;
+  try {
+    JSON.parse(stripJsonComments(text));
+  } catch {
+    throw new Error(`${file} is not valid JSON — fix it before adopting skills or plugins.`);
+  }
+}
+
 export async function applyExtras(plan: ExtrasPlan): Promise<void> {
+  await assertSettingsWritable(plan.file);
   const settings = (await readSettings(plan.file)) ?? {};
   settings.skillOverrides = { ...settings.skillOverrides };
   settings.enabledPlugins = { ...settings.enabledPlugins };
@@ -181,36 +234,12 @@ async function readSettings(file: string): Promise<Settings | null> {
 }
 
 /** Every installed plugin with the MCP servers it contributes. */
-export async function pluginsWithServers(): Promise<
+export async function pluginsWithServers(install: ClaudeInstall = claudeInstall()): Promise<
   { key: string; name: string; servers: string[] }[]
 > {
   const out: { key: string; name: string; servers: string[] }[] = [];
-  for (const plugin of await listInstalledPlugins()) {
-    out.push({ key: plugin.key, name: plugin.name, servers: await pluginServerNames(plugin.root) });
+  for (const plugin of await listInstalledPlugins(install)) {
+    out.push({ key: plugin.key, name: plugin.name, servers: (await readPluginContents(plugin, install)).servers });
   }
   return out;
-}
-
-/** Server names a plugin contributes, read the same way loadPluginServers does. */
-async function pluginServerNames(root: string): Promise<string[]> {
-  const manifestText = await readText(join(root, ".claude-plugin", "plugin.json"));
-  if (!manifestText) return [];
-  let manifest: { mcpServers?: string | Record<string, unknown> };
-  try {
-    manifest = JSON.parse(stripJsonComments(manifestText));
-  } catch {
-    return [];
-  }
-  if (!manifest.mcpServers) return [];
-  if (typeof manifest.mcpServers !== "string") return Object.keys(manifest.mcpServers);
-
-  const rel = manifest.mcpServers.replace(/^\.\//, "");
-  const text = await readText(join(root, rel));
-  if (!text) return [];
-  try {
-    const loaded = JSON.parse(stripJsonComments(text));
-    return Object.keys(loaded.mcpServers ?? loaded ?? {});
-  } catch {
-    return [];
-  }
 }

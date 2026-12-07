@@ -1,9 +1,11 @@
 import { resolveConfig } from "../config/resolve.ts";
 import { removeServer, upsertServers } from "../config/write.ts";
-import { normalizeServer, isSelfReference, type RawServer } from "../config/adapters/shared.ts";
+import { normalizeServer, isSelfReference, launcherOf, type RawServer } from "../config/adapters/shared.ts";
+import { isManaged, stopManaged } from "../util/managed.ts";
 import { connect, enumerateServer } from "../catalog/providers/mcp.ts";
 import { authHint } from "../config/oauth.ts";
 import { Router } from "../router.ts";
+import type { Capability } from "../catalog/types.ts";
 
 export type AddSpec = {
   name?: string;
@@ -12,6 +14,10 @@ export type AddSpec = {
   url?: string;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  /** Working directory for the command. */
+  cwd?: string;
+  /** With url + command: how long the server may take to start answering. */
+  readyTimeoutSec?: number;
   /** A pasted vendor snippet: either a bare entry or an `mcpServers` wrapper. */
   json?: string;
 };
@@ -24,6 +30,16 @@ export type AddResult = {
   path?: string;
   capabilities?: number;
   message: string;
+};
+
+export type AddOptions = {
+  /**
+   * Told about each step that can take long enough to look like a hang.
+   *
+   * A callback rather than a print, because `runAdd` also backs the
+   * `add_server` tool, where stdout is the MCP channel and must stay clean.
+   */
+  onProgress?: (line: string) => void;
 };
 
 /**
@@ -54,29 +70,65 @@ export function parseAddSpec(spec: AddSpec): { name: string; raw: RawServer } {
         ? entries.find(([n]) => n === spec.name)
         : entries[0];
       if (!picked) throw new Error(`--json has no server named "${spec.name}".`);
-      return { name: spec.name ?? picked[0], raw: picked[1] };
+      return { name: spec.name ?? picked[0], raw: checkStart(picked[1]) };
     }
     if (!spec.name) throw new Error("A name is required: autorouter add <name> --json '…'");
-    return { name: spec.name, raw: parsed as RawServer };
+    return { name: spec.name, raw: checkStart(parsed as RawServer) };
   }
 
   if (!spec.name) throw new Error("A name is required: autorouter add <name> --url … | --command …");
   if (!spec.url && !spec.command) {
     throw new Error(`Nothing to register: pass --url, --command, or -- <command> <args…>`);
   }
+  const env = spec.env && Object.keys(spec.env).length ? spec.env : undefined;
+  const launch = spec.command
+    ? {
+        command: spec.command,
+        args: spec.args ?? [],
+        ...(env ? { env } : {}),
+        ...(spec.cwd ? { cwd: spec.cwd } : {}),
+      }
+    : null;
+
+  // Both a URL and a command: a local http server the router starts itself.
+  // Before `start` existed the command was silently dropped here.
+  if (spec.url && launch) {
+    return {
+      name: spec.name,
+      raw: {
+        url: spec.url,
+        ...(spec.headers ? { headers: spec.headers } : {}),
+        start: { ...launch, ...(spec.readyTimeoutSec ? { readyTimeoutSec: spec.readyTimeoutSec } : {}) },
+      },
+    };
+  }
+  if (spec.url && (env || spec.cwd)) {
+    throw new Error(
+      "--env and --cwd configure a command, and --url alone runs none. " +
+        "To have the router start the server: autorouter add <name> --url URL --env K=V -- <command> <args…>",
+    );
+  }
   return {
     name: spec.name,
-    raw: {
-      ...(spec.url ? { url: spec.url, headers: spec.headers } : {}),
-      ...(spec.command ? { command: spec.command, args: spec.args ?? [] } : {}),
-      ...(spec.env ? { env: spec.env } : {}),
-    },
+    raw: spec.url ? { url: spec.url, headers: spec.headers } : launch!,
   };
+}
+
+/** A `start` block that names no command would be dropped later without a word. */
+function checkStart(raw: RawServer): RawServer {
+  if (raw?.start === undefined) return raw;
+  if (!raw.url) throw new Error(`"start" belongs on an http entry: it needs a "url" for the router to connect to.`);
+  if (typeof raw.start?.command !== "string" || !raw.start.command) {
+    throw new Error(`"start" needs a "command": {"url": "…", "start": {"command": "…", "args": […]}}`);
+  }
+  return raw;
 }
 
 /** What the entry will actually launch or reach, for a confirmation prompt. */
 export function describeSpec(raw: RawServer): string {
-  return raw.url ? raw.url : `${raw.command} ${(raw.args ?? []).join(" ")}`.trim();
+  const line = (r: { command?: string; args?: string[] }) => `${r.command} ${(r.args ?? []).join(" ")}`.trim();
+  if (raw.url) return raw.start ? `${raw.url} (started with: ${line(raw.start)})` : raw.url;
+  return line(raw);
 }
 
 /**
@@ -88,7 +140,11 @@ export function describeSpec(raw: RawServer): string {
  * — refusing to save an unreachable server would make the recovery step
  * impossible to reach.
  */
-export async function runAdd(spec: AddSpec, cwd = process.cwd()): Promise<AddResult> {
+export async function runAdd(
+  spec: AddSpec,
+  cwd = process.cwd(),
+  opts: AddOptions = {},
+): Promise<AddResult> {
   const { name, raw } = parseAddSpec(spec);
   const target = describeSpec(raw);
 
@@ -96,7 +152,7 @@ export async function runAdd(spec: AddSpec, cwd = process.cwd()): Promise<AddRes
   if (!entry) {
     return { ok: false, name, target, message: `Could not read a server out of that: ${target || "(empty)"}` };
   }
-  if (isSelfReference(entry)) {
+  if (isSelfReference(launcherOf(entry) ?? entry)) {
     return {
       ok: false,
       name,
@@ -111,14 +167,24 @@ export async function runAdd(spec: AddSpec, cwd = process.cwd()): Promise<AddRes
     overwrite: true,
   });
 
+  // Everything from here on waits on the server. `npx -y some-big-package` can
+  // spend minutes downloading on its first run, and saying nothing meanwhile
+  // reads as a hang right after the config file visibly changed.
+  opts.onProgress?.(`Saved ${name} to ${path}.`);
+  opts.onProgress?.(
+    entry.transport === "stdio" || isManaged(entry)
+      ? `Starting ${name} to list what it offers. A first run can be slow while the command downloads…`
+      : `Connecting to ${name} to list what it offers…`,
+  );
+
   let client;
-  let capabilities: number | undefined;
+  let enumerated: Capability[] = [];
   let failure: string | undefined;
   try {
     client = await connect(entry);
-    capabilities = (await enumerateServer(entry, client)).length;
+    enumerated = await enumerateServer(entry, client);
   } catch (err) {
-    failure = authHint(name, err);
+    failure = authHint(name, err, entry.transport === "http" ? entry.oauth : undefined);
   } finally {
     try {
       await client?.close();
@@ -138,8 +204,12 @@ export async function runAdd(spec: AddSpec, cwd = process.cwd()): Promise<AddRes
   // Rebuild now rather than waiting out the TTL, so the very next search sees
   // it. A running serve process picks the same change up from the config file's
   // fingerprint.
-  const router = await Router.create({ cwd, force: true });
+  // What was just enumerated stands in for connecting to it a second time;
+  // buildCatalog only uses it if the resolved entry is this exact server.
+  opts.onProgress?.("Rebuilding the catalog…");
+  const router = await Router.create({ cwd, force: true, reuse: { entry, capabilities: enumerated } });
   await router.close();
+  const capabilities = enumerated.length;
 
   return {
     ok: true,
@@ -155,6 +225,13 @@ export async function runRemove(name: string, cwd = process.cwd()): Promise<stri
   const resolved = await resolveConfig(cwd);
   const { removed, path } = await removeServer(name, resolved.configPath);
   if (!removed) return `No server named "${name}" in ${path}.`;
+
+  // A server the router started has no other owner; left running it would hold
+  // its port with nothing in any config to explain why.
+  const entry = resolved.servers.find((s) => s.name === name);
+  if (isManaged(entry) && (await stopManaged(entry.url))) {
+    return `Removed ${name} from ${path} and stopped the server it started.`;
+  }
 
   // A server the router imports from a harness is not the router's to delete.
   // Saying so here is cheaper than the user discovering it on the next search.

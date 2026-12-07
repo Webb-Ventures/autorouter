@@ -1,5 +1,17 @@
-import type { ServerEntry, ServerSpec } from "../types.ts";
+import { createHash } from "node:crypto";
+import { RESERVED_AUTHORIZE_PARAMS } from "../types.ts";
+import type { ManagedStart, OAuthSettings, ServerEntry, ServerSpec } from "../types.ts";
 import { absPath } from "../../util/paths.ts";
+
+/** The `start` block of an http entry, as written in the router's config. */
+export type RawStart = {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  readyTimeoutSec?: number;
+  ready_timeout_sec?: number;
+};
 
 /** The shape every harness uses for a stdio/http MCP server entry. */
 export type RawServer = {
@@ -16,6 +28,19 @@ export type RawServer = {
   enabled?: boolean;
   startup_timeout_sec?: number;
   startupTimeoutSec?: number;
+  /** Sign-in command for a stdio server: an argv, or one whitespace-split string. */
+  login?: string | string[];
+  /** Claude Code's OAuth block for an http server. See OAuthSettings. */
+  oauth?: {
+    clientId?: unknown;
+    clientSecret?: unknown;
+    callbackPort?: unknown;
+    authServerMetadataUrl?: unknown;
+    scopes?: unknown;
+    authorizationParams?: unknown;
+  };
+  /** Router config only: the local command that serves `url`. */
+  start?: RawStart;
 };
 
 /**
@@ -79,6 +104,12 @@ export function normalizeServer(
       transport: "http",
       url: expandEnv(raw.url),
       headers: expandHeaders(raw.headers),
+      oauth: oauthSettings(raw.oauth),
+      // Only the router's own config may name a command to run. An http entry
+      // in a repo's `.mcp.json` is trusted precisely because it runs nothing
+      // locally (workspace/trust.ts); honouring `start` from an imported file
+      // would turn that into unprompted execution of whatever the repo wrote.
+      start: fromRouterConfig(origin) ? normalizeStart(raw.start) : undefined,
     };
   }
 
@@ -93,7 +124,103 @@ export function normalizeServer(
     env: expandMap(raw.env),
     cwd: raw.cwd ? absPath(raw.cwd) : undefined,
     startupTimeoutSec: raw.startup_timeout_sec ?? raw.startupTimeoutSec,
+    login: loginCommand(raw.login, origin),
   };
+}
+
+/** The origins that mean "written in the router's own config", the only place a command may be named. */
+function fromRouterConfig(origin: string): boolean {
+  return origin === "config" || origin === "config:project";
+}
+
+function normalizeStart(raw: RawStart | undefined): ManagedStart | undefined {
+  if (!raw || typeof raw !== "object" || typeof raw.command !== "string" || !raw.command) return undefined;
+  const args = Array.isArray(raw.args) ? raw.args.map(String) : [];
+  const timeout = Number(raw.readyTimeoutSec ?? raw.ready_timeout_sec);
+  const env = Object.entries(raw.env ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return {
+    command: expandEnv(raw.command),
+    args: args.map(expandEnv),
+    env: expandMap(raw.env),
+    cwd: raw.cwd ? absPath(raw.cwd) : undefined,
+    readyTimeoutSec: Number.isFinite(timeout) && timeout > 0 ? timeout : undefined,
+    key: createHash("sha256")
+      .update(JSON.stringify([raw.command, args, env, raw.cwd ?? null]))
+      .digest("hex")
+      .slice(0, 16),
+  };
+}
+
+/** The stdio-shaped view of a managed entry's launcher, for checks written against commands. */
+export function launcherOf(entry: ServerEntry): ServerEntry | null {
+  if (entry.transport !== "http" || !entry.start) return null;
+  const { command, args, env, cwd } = entry.start;
+  return { name: entry.name, origin: entry.origin, transport: "stdio", command, args, env, cwd };
+}
+
+/**
+ * Reads an entry's `oauth` block, keeping only the fields that hold something.
+ *
+ * Lenient about the value types because these blocks are hand-written: a port
+ * quoted as a string and scopes given as an array both mean what they obviously
+ * mean. Anything unusable is dropped rather than passed on, so the rest of the
+ * router can treat a present field as a valid one. The metadata URL is the
+ * exception — it is kept as written and checked where it is used, because a
+ * rejected URL deserves an error naming it, not a silent fall back to discovery.
+ */
+export function oauthSettings(raw: RawServer["oauth"]): OAuthSettings | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? expandEnv(v.trim()) : undefined);
+  const out: OAuthSettings = {};
+
+  const clientId = text(raw.clientId);
+  if (clientId) out.clientId = clientId;
+  const clientSecret = text(raw.clientSecret);
+  if (clientSecret) out.clientSecret = clientSecret;
+
+  const port = typeof raw.callbackPort === "string" ? Number(raw.callbackPort.trim() || NaN) : raw.callbackPort;
+  if (typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536) out.callbackPort = port;
+
+  const metadataUrl = text(raw.authServerMetadataUrl);
+  if (metadataUrl) out.authServerMetadataUrl = metadataUrl;
+
+  // RFC 6749 §3.3 is space-separated, which is what Claude Code documents. An
+  // array or commas are the same list written by someone thinking in JSON.
+  const scopes = (Array.isArray(raw.scopes) ? raw.scopes.map(String).join(" ") : (text(raw.scopes) ?? ""))
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (scopes.length) out.scopes = [...new Set(scopes)].join(" ");
+
+  // Values are query-string text, so a number or boolean written as JSON means
+  // its spelling. Reserved names are dropped here rather than at use, so
+  // nothing downstream ever holds a block that claims to set them.
+  if (raw.authorizationParams && typeof raw.authorizationParams === "object" && !Array.isArray(raw.authorizationParams)) {
+    const params: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw.authorizationParams)) {
+      const name = key.trim();
+      if (!name || RESERVED_AUTHORIZE_PARAMS.has(name.toLowerCase())) continue;
+      const v = typeof value === "number" || typeof value === "boolean" ? String(value) : text(value);
+      if (v) params[name] = v;
+    }
+    if (Object.keys(params).length) out.authorizationParams = params;
+  }
+
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * The sign-in command an entry declares, or undefined.
+ *
+ * Honoured from the router's own config and nowhere else. A repo's `.mcp.json`
+ * is approved by pinning its exact command and args (see workspace/trust.ts),
+ * and a `login` key sits outside that pin — reading it from there would let a
+ * repository choose what `autorouter login` executes.
+ */
+function loginCommand(raw: unknown, origin: string): string[] | undefined {
+  if (!fromRouterConfig(origin)) return undefined;
+  const argv = typeof raw === "string" ? raw.trim().split(/\s+/) : Array.isArray(raw) ? raw.map(String) : [];
+  const expanded = argv.filter(Boolean).map(expandEnv);
+  return expanded.length ? expanded : undefined;
 }
 
 /**

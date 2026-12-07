@@ -1,4 +1,5 @@
-import { Router } from "../router.ts";
+import { Router, inventoryOf } from "../router.ts";
+import { findDescription, instructionsFor } from "../server/index.ts";
 import { resolveConfig } from "../config/resolve.ts";
 import { buildCatalog, saveCatalog } from "../catalog/build.ts";
 import { apiBackend, inferProvider, providerForModel } from "../selector/backends.ts";
@@ -6,11 +7,13 @@ import { createProvider } from "../index/embeddings.ts";
 import { runAdopt } from "./adopt.ts";
 import type { Harness } from "./init.ts";
 import { hasAuth } from "../config/oauth.ts";
+import { isManaged } from "../util/managed.ts";
 import { promptList } from "../server/prompts.ts";
 import { tokensOf } from "../util/compact.ts";
 import { recentHookRuns } from "../util/transcripts.ts";
 import { planProjectAdopt } from "../workspace/project.ts";
 import { formatRepairPlan, planRepair } from "./repair.ts";
+import { claudeInstall, discoverClaudeInstalls, installLabel, readJson, type ClaudeInstall } from "../util/paths.ts";
 import {
   ancestorCommandLines,
   claudeDirectServers,
@@ -40,17 +43,60 @@ export async function runDoctor(cwd: string): Promise<string> {
   lines.push(`cwd:    ${resolved.cwd}`);
   lines.push(`import: ${cfg.import.join(", ")}`, "");
 
+  // Every Claude Code install on this machine is its own harness config: its
+  // own .claude.json, settings.json and skills. Reporting only the active one
+  // hides an install that was never adopted.
+  const installs = claudeInstallsForDoctor(resolved.install);
+  type Target = { key: string; harness: Harness; install?: ClaudeInstall; adopt: string };
+  const targets: Target[] = [];
+  for (const harness of HARNESSES) {
+    if (harness !== "claude") {
+      targets.push({ key: harness, harness, adopt: `autorouter adopt --target ${harness}` });
+      continue;
+    }
+    for (const install of installs) {
+      const active = install.dir === resolved.install.dir;
+      targets.push({
+        key: installs.length > 1 ? `claude ${installLabel(install)}` : "claude",
+        harness,
+        install,
+        adopt: `autorouter adopt --target claude${active ? "" : ` --config-dir ${installLabel(install)}`}`,
+      });
+    }
+  }
+
+  // The adoption checks below only read config, so they start now and run
+  // alongside the catalog build (which waits on every server) rather than one
+  // after another once it is done. Each is handed the config resolved above,
+  // which runAdopt uses when the target is the install it was resolved for;
+  // results are used in `targets` order.
+  const adoptChecks = Promise.all(
+    targets.map((t) =>
+      runAdopt({ harness: t.harness, cwd, keep: [], dryRun: true, extras: true, install: t.install, resolved }).catch(
+        () => null,
+      ),
+    ),
+  );
+  const projectCheck = planProjectAdopt(cwd, resolved).catch(() => null);
+  const repairCheck = planRepair().catch(() => null);
+
   lines.push(`## Servers (${resolved.servers.length})`);
   if (!resolved.servers.length) lines.push("  none discovered");
-  for (const s of resolved.servers) {
+  // Auth state is only known for http servers, whose grant the router holds.
+  // A stdio server keeps its own credentials (see cli/loginLocal.ts).
+  const authorized = await Promise.all(
+    resolved.servers.map(async (s) => s.transport === "http" && (await hasAuth(s.name))),
+  );
+  resolved.servers.forEach((s, i) => {
     const target = s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`.trim();
-    // Auth state is only meaningful for http servers; a stdio server's
-    // credentials are whatever its env block carries.
-    const auth = s.transport === "http" ? ((await hasAuth(s.name)) ? " (authorized)" : "") : "";
+    const auth = authorized[i] ? " (authorized)" : "";
+    // The catalog build below starts it if it is down, so "is it up right now"
+    // would be stale by the next line; what it runs is the durable fact.
+    const managed = isManaged(s) ? ` ← starts: ${truncate(`${s.start.command} ${s.start.args.join(" ")}`, 50)}` : "";
     lines.push(
-      `  ${s.name.padEnd(20)} ${s.transport.padEnd(6)} [${s.origin}] ${truncate(target, 70)}${auth}`,
+      `  ${s.name.padEnd(20)} ${s.transport.padEnd(6)} [${s.origin}] ${truncate(target, 70)}${auth}${managed}`,
     );
-  }
+  });
   lines.push("");
 
   // Force a rebuild so failures surface now rather than being served from cache.
@@ -102,30 +148,48 @@ export async function runDoctor(cwd: string): Promise<string> {
   lines.push(embedder ? `  status:   ready (${embedder.id})` : "  status:   disabled — lexical BM25 only");
   lines.push("");
 
+  if (installs.length > 1 || !installs[0]!.isDefault) {
+    lines.push(`## Claude Code installs (${installs.length})`);
+    for (const install of installs) {
+      const registered = Boolean(
+        (await readJson<{ mcpServers?: Record<string, unknown> }>(install.claudeJson))?.mcpServers?.autorouter,
+      );
+      const active = install.dir === resolved.install.dir ? "  (active)" : "";
+      lines.push(`  ${installLabel(install)}${active}`);
+      lines.push(`    state:  ${install.claudeJson}`);
+      lines.push(
+        registered
+          ? "    router: registered"
+          : `    router: NOT registered → CLAUDE_CONFIG_DIR=${installLabel(install)} autorouter init --target claude`,
+      );
+    }
+    lines.push("");
+  }
+
   // Routing only saves anything if the servers it routes to are no longer
   // registered directly in the harness. Anything still listed there is loaded
   // in full on every turn, router or not, so report it as unrealized savings.
-  const stillDirect = new Map<Harness, string[]>();
-  /** Skills and plugins the harness still loads itself, by harness. */
-  const stillLoaded = new Map<Harness, { skills: string[]; plugins: string[] }>();
-  for (const harness of HARNESSES) {
-    try {
-      const { plans, extras } = await runAdopt({ harness, cwd, keep: [], dryRun: true, extras: true });
-      const names = plans.flatMap((p) => p.moved);
-      if (names.length) stillDirect.set(harness, [...new Set(names)]);
-      if (extras && (extras.skills.length || extras.plugins.length)) {
-        stillLoaded.set(harness, {
-          skills: extras.skills.map((x) => x.name),
-          plugins: extras.plugins.map((x) => x.name),
-        });
-      }
-    } catch {
-      // A harness we cannot read is simply not reported on.
+  const stillDirect = new Map<string, string[]>();
+  /** Skills and plugins the harness still loads itself, by target. */
+  const stillLoaded = new Map<string, { skills: string[]; plugins: string[] }>();
+  const adoptResults = await adoptChecks;
+  targets.forEach((t, i) => {
+    // A harness we cannot read (null) is simply not reported on.
+    const result = adoptResults[i];
+    if (!result) return;
+    const { plans, extras } = result;
+    const names = plans.flatMap((p) => p.moved);
+    if (names.length) stillDirect.set(t.key, [...new Set(names)]);
+    if (extras && (extras.skills.length || extras.plugins.length)) {
+      stillLoaded.set(t.key, {
+        skills: extras.skills.map((x) => x.name),
+        plugins: extras.plugins.map((x) => x.name),
+      });
     }
-  }
+  });
 
   /** What one harness still loads itself, in tokens. */
-  const unrealized = (harness: Harness): number => {
+  const unrealized = (harness: string): number => {
     const servers = new Set(stillDirect.get(harness) ?? []);
     // Skills cost context even with every server routed: the harness injects
     // each one's name and description itself. Counting them with the servers is
@@ -144,30 +208,38 @@ export async function runDoctor(cwd: string): Promise<string> {
   // list, which the host fetches once and carries for the session. The prompt
   // list is measured rather than assumed, because it scales with what the
   // catalog holds — quoting a flat number here would understate the bill on a
-  // machine with a large skill library. The ~480 is the instructions plus the
-  // four default tools, measured over a live serve.
-  const routerSurface = 480 + tokensOf(promptList(catalog.capabilities, cfg.promptMode));
+  // machine with a large skill library. The instructions and find_capabilities'
+  // description name the servers and skills, so they are measured the same
+  // way; the 375 is the rest of the four default tools, measured over a live
+  // serve.
+  const inventory = inventoryOf(catalog.capabilities);
+  const routerSurface =
+    375 +
+    tokensOf(instructionsFor(cfg.activation, inventory)) +
+    tokensOf(findDescription(inventory)) +
+    tokensOf(promptList(catalog.capabilities, cfg.promptMode));
   lines.push("## Context cost");
   lines.push(`  exposing everything: ~${full.toLocaleString()} tokens`);
   lines.push(`  router surface:      ~${routerSurface.toLocaleString()} tokens`);
-  lines.push(`  best case:           ~${(full - routerSurface).toLocaleString()} tokens saved (${Math.round(((full - routerSurface) / full) * 100)}%)`);
+  lines.push(`  best case:           ~${(full - routerSurface).toLocaleString()} tokens saved (${full > 0 ? Math.round(((full - routerSurface) / full) * 100) : 0}%)`);
 
   // Per harness, not summed. A session runs in exactly one harness, so charging
   // Claude Code for a server that is only still registered in Cursor makes the
   // headline number describe nobody's actual context.
   lines.push("", "  per harness (a session only ever runs in one):");
-  for (const harness of HARNESSES) {
+  const width = Math.max(7, ...targets.map((t) => t.key.length));
+  for (const { key: harness } of targets) {
     if (!stillDirect.has(harness) && !stillLoaded.has(harness)) continue;
     const direct = unrealized(harness);
     const saved = full - routerSurface - direct;
     lines.push(
-      `    ${harness.padEnd(7)} still loaded ~${direct.toLocaleString()}` +
+      `    ${harness.padEnd(width)} still loaded ~${direct.toLocaleString()}` +
         (saved > 0
           ? ` → saves ~${saved.toLocaleString()} (${Math.round((saved / full) * 100)}%)`
           : " → saves nothing yet"),
     );
   }
-  const adopted = HARNESSES.filter((h) => !stillDirect.has(h) && !stillLoaded.has(h));
+  const adopted = targets.map((t) => t.key).filter((h) => !stillDirect.has(h) && !stillLoaded.has(h));
   if (adopted.length) {
     lines.push(
       `    ${adopted.join(", ")}: fully adopted → saves ~${(full - routerSurface).toLocaleString()} (${Math.round(((full - routerSurface) / full) * 100)}%)`,
@@ -178,7 +250,9 @@ export async function runDoctor(cwd: string): Promise<string> {
     lines.push("", "## Not yet adopted");
     lines.push("  These are loaded by a harness directly, so they are injected on every");
     lines.push("  turn regardless of the router:");
-    for (const harness of new Set([...stillDirect.keys(), ...stillLoaded.keys()])) {
+    for (const t of targets) {
+      const harness = t.key;
+      if (!stillDirect.has(harness) && !stillLoaded.has(harness)) continue;
       const parts: string[] = [];
       const servers = stillDirect.get(harness);
       const extra = stillLoaded.get(harness);
@@ -187,12 +261,12 @@ export async function runDoctor(cwd: string): Promise<string> {
       if (extra?.skills.length) parts.push(`skills: ${extra.skills.join(", ")}`);
       lines.push(`  ${harness}`);
       for (const part of parts) lines.push(`    ${part}`);
-      lines.push(`    → autorouter adopt --target ${harness}`);
+      lines.push(`    → ${t.adopt}`);
     }
   }
 
   // The repo this ran in: what serve would route, and what it cannot yet.
-  const project = await planProjectAdopt(cwd).catch(() => null);
+  const project = await projectCheck;
   if (
     project &&
     (project.servers.length || project.skills.length || project.migrated.length || project.unapproved.length)
@@ -211,7 +285,7 @@ export async function runDoctor(cwd: string): Promise<string> {
       lines.push("    → autorouter approve " + project.unapproved.join(" "));
     }
   }
-  const repair = await planRepair().catch(() => null);
+  const repair = await repairCheck;
   if (repair && formatRepairPlan(repair).length) {
     lines.push("", "## Needs repair");
     lines.push("  Earlier versions of adopt moved these repo servers into the global config:");
@@ -243,6 +317,13 @@ export async function runDoctor(cwd: string): Promise<string> {
 }
 
 const HARNESSES: Harness[] = ["claude", "codex", "cursor", "vscode"];
+
+/** The active install first, then every other ~/.claude* install found. */
+function claudeInstallsForDoctor(active: ClaudeInstall = claudeInstall()): ClaudeInstall[] {
+  const out = [active];
+  for (const i of discoverClaudeInstalls()) if (!out.some((o) => o.dir === i.dir)) out.push(i);
+  return out;
+}
 
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;

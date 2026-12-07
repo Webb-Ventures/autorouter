@@ -1,6 +1,17 @@
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
-import { buildCatalog, getCatalog, isStale, saveCatalog } from "./catalog/build.ts";
+import {
+  agedOut,
+  buildCatalog,
+  changedSources,
+  getCatalog,
+  isStale,
+  reindexRequested,
+  requestReindex,
+  saveCatalog,
+  sourcesChanged,
+  type BuildOptions,
+} from "./catalog/build.ts";
 import type { Capability, Catalog, CapabilityKind } from "./catalog/types.ts";
 import { HybridIndex, type Scored } from "./index/search.ts";
 import { selectCapabilities } from "./selector/index.ts";
@@ -64,8 +75,12 @@ export class Router {
    */
   resolved: ResolvedConfig;
   guard: Guard;
-  /** In-flight refresh, so concurrent searches share one rebuild. */
-  private refreshing: Promise<void> | null = null;
+  /**
+   * In-flight refresh, so concurrent searches share one rebuild. Resolves to
+   * whether the catalog was found stale (and a rebuild ran), which is the
+   * verdict callers need without paying for a second staleness check.
+   */
+  private refreshing: Promise<boolean> | null = null;
 
   private constructor(
     resolved: ResolvedConfig,
@@ -80,18 +95,83 @@ export class Router {
     this.index = index;
   }
 
-  static async create(opts: { cwd?: string; force?: boolean } = {}): Promise<Router> {
+  static async create(
+    opts: {
+      cwd?: string;
+      force?: boolean;
+      reuse?: BuildOptions["reuse"];
+      /**
+       * Let embeddings warm up after create() returns. Only for `serve`: a
+       * search meanwhile is lexical (HybridIndex.search without vectors), and
+       * the host's first requests are not held behind embedding the catalog.
+       * A one-shot command would exit before the vectors arrived, so it waits.
+       */
+      warmInBackground?: boolean;
+    } = {},
+  ): Promise<Router> {
     const resolved = await resolveConfig(opts.cwd);
-    const catalog = await getCatalog(resolved, { force: opts.force });
+    const { catalog, rebuilding } = await getCatalog(resolved, { force: opts.force, reuse: opts.reuse });
     const index = new HybridIndex(catalog.capabilities, resolved.config);
-    await index.warmEmbeddings();
-    return new Router(
+    if (opts.warmInBackground) void index.warmEmbeddings();
+    else await index.warmEmbeddings();
+    const router = new Router(
       resolved,
       catalog,
       index,
       new ConnectionPool(resolved.servers),
       new Guard(resolved.config),
     );
+    if (rebuilding) router.adopt(resolved, rebuilding);
+    return router;
+  }
+
+  /**
+   * Takes over the background rebuild getCatalog started for a stale cached
+   * catalog, as this router's in-flight refresh.
+   *
+   * Holding it in the refresh slot is what makes it the only build: a search
+   * that finds the catalog stale shares it instead of starting another, and a
+   * forced refresh waits it out before building again, as it would any other.
+   * A one-shot command never waits on it, so it still exits promptly.
+   */
+  private adopt(resolved: ResolvedConfig, rebuilding: Promise<Catalog>): void {
+    let run!: Promise<boolean>;
+    run = (async () => {
+      try {
+        const catalog = await rebuilding;
+        // retarget() does not wait for this build (see there); once the router
+        // has moved to another workspace, this one's catalog must not land.
+        if (resolvePath(this.resolved.cwd) === resolvePath(resolved.cwd)) await this.install(resolved, catalog);
+      } catch {
+        // Same as a failed refresh: keep serving the catalog we have.
+      } finally {
+        if (this.refreshing === run) this.refreshing = null;
+        if (this.adopted === run) this.adopted = null;
+      }
+      return true;
+    })();
+    this.refreshing = run;
+    this.adopted = run;
+  }
+
+  /** The refresh slot's occupant when it is an adopted background build. */
+  private adopted: Promise<boolean> | null = null;
+
+  /** Swaps in a built catalog, once its index is ready. */
+  private async install(resolved: ResolvedConfig, catalog: Catalog): Promise<void> {
+    const index = new HybridIndex(catalog.capabilities, resolved.config);
+    await index.warmEmbeddings();
+    // Swap only after the new index is fully built, so no search ever sees
+    // a half-populated one.
+    this.resolved = resolved;
+    this.guard = new Guard(resolved.config);
+    this.catalog = catalog;
+    this.index = index;
+    // Servers that failed at the previous build may now be reachable, and
+    // a pooled connection created against the old grant would keep failing.
+    // The entry list is replaced too, or a server added since startup is
+    // indexed and then fails to dispatch.
+    this.pool.setEntries(resolved.servers);
   }
 
   /**
@@ -106,40 +186,63 @@ export class Router {
    *
    * The rebuild runs in the background and the caller is not blocked; a search
    * issued during it still answers from the current index.
+   *
+   * Resolves true when the catalog was stale (or the refresh was forced) and a
+   * rebuild ran, even one that failed. Callers used to get that verdict from a
+   * separate isStale() call first, which stat'd every source file and parsed
+   * every grant a second time.
    */
-  async refresh(opts: { force?: boolean } = {}): Promise<void> {
-    if (this.refreshing) return this.refreshing;
-    if (!opts.force && !(await isStale(this.catalog, this.resolved.config.cacheTtlSec))) return;
+  async refresh(opts: { force?: boolean } = {}): Promise<boolean> {
+    if (this.refreshing) {
+      const inFlight = this.refreshing;
+      if (!opts.force) return inFlight;
+      // A forced refresh exists to pick up a change the caller just made, and
+      // the build in flight may have read the config before it. Wait it out,
+      // then build again (or share a build that started after this call).
+      await inFlight;
+      if (this.refreshing) return this.refreshing;
+    }
 
-    this.refreshing = (async () => {
+    // The slot is claimed before the first await. Checking staleness first left
+    // a window in which two back-to-back requests both saw no refresh running
+    // and each started a full rebuild.
+    let run!: Promise<boolean>;
+    run = (async () => {
+      let stale = Boolean(opts.force);
       try {
+        if (!stale) stale = await isStale(this.catalog, this.resolved.config.cacheTtlSec, this.resolved.install);
+        if (!stale) return false;
         // Re-read the config, not just the catalog. The server list is an input
         // to the build, and the thing that most often changed since the last one
         // is precisely that list.
         const resolved = await resolveConfig(this.resolved.cwd);
-        const catalog = await buildCatalog(resolved);
+        // A file changed, and nothing says the servers themselves did: those
+        // whose entries are untouched keep what they listed. Age, a forced
+        // refresh and a reindex requested from elsewhere are the cases that
+        // exist to ask every server again.
+        const fileChangeOnly =
+          !opts.force &&
+          !agedOut(this.catalog, this.resolved.config.cacheTtlSec) &&
+          !(await reindexRequested(this.catalog));
+        // The kept capabilities are the ones that survived the old `exclude`.
+        const sameFilter =
+          JSON.stringify(resolved.config.exclude) === JSON.stringify(this.resolved.config.exclude);
+        const catalog = await buildCatalog(resolved, {
+          previous:
+            fileChangeOnly && sameFilter ? { catalog: this.catalog, servers: this.resolved.servers } : undefined,
+        });
         await saveCatalog(catalog);
-        const index = new HybridIndex(catalog.capabilities, resolved.config);
-        await index.warmEmbeddings();
-        // Swap only after the new index is fully built, so no search ever sees
-        // a half-populated one.
-        this.resolved = resolved;
-        this.guard = new Guard(resolved.config);
-        this.catalog = catalog;
-        this.index = index;
-        // Servers that failed at the previous build may now be reachable, and
-        // a pooled connection created against the old grant would keep failing.
-        // The entry list is replaced too, or a server added since startup is
-        // indexed and then fails to dispatch.
-        this.pool.setEntries(resolved.servers);
+        await this.install(resolved, catalog);
       } catch {
         // Keep serving what we have. A transient network failure during a
         // background rebuild must not take the router down.
       } finally {
-        this.refreshing = null;
+        if (this.refreshing === run) this.refreshing = null;
       }
+      return stale;
     })();
-    return this.refreshing;
+    this.refreshing = run;
+    return run;
   }
 
   /**
@@ -153,22 +256,68 @@ export class Router {
    */
   async retarget(cwd: string): Promise<boolean> {
     if (resolvePath(cwd) === resolvePath(this.resolved.cwd)) return false;
-    if (this.refreshing) await this.refreshing;
-    const resolved = await resolveConfig(resolvePath(cwd));
-    const catalog = await getCatalog(resolved);
-    const index = new HybridIndex(catalog.capabilities, resolved.config);
-    await index.warmEmbeddings();
-    this.resolved = resolved;
-    this.guard = new Guard(resolved.config);
-    this.catalog = catalog;
-    this.index = index;
-    this.pool.setEntries(resolved.servers);
+    // An adopted background build is not waited for. It rebuilds the
+    // directory being left, which used to happen unobserved: holding the move
+    // to the host's real workspace behind it (every server connected first)
+    // would be a new delay. It checks the workspace before installing instead.
+    while (this.refreshing && this.refreshing !== this.adopted) await this.refreshing;
+    if (resolvePath(cwd) === resolvePath(this.resolved.cwd)) return false;
+
+    const work = (async () => {
+      const resolved = await resolveConfig(resolvePath(cwd));
+      const { catalog, rebuilding } = await getCatalog(resolved);
+      await this.install(resolved, catalog);
+      // A stale cached catalog for the new root is being rebuilt. It takes
+      // over the slot as the next refresh, as in create(), so the first search
+      // there shares it rather than building a second time.
+      if (rebuilding) this.adopt(resolved, rebuilding);
+    })();
+    // Retargeting holds the refresh slot. Otherwise a refresh that starts while
+    // this is awaiting builds for the old directory and, finishing later,
+    // overwrites the new workspace's state with it.
+    const slot: Promise<boolean> = work
+      .then(
+        () => false,
+        () => false,
+      )
+      .finally(() => {
+        if (this.refreshing === slot) this.refreshing = null;
+      });
+    this.refreshing = slot;
+    await work;
     return true;
   }
 
   /** True when the on-disk catalog has moved on from the one in memory. */
   async isStale(): Promise<boolean> {
-    return await isStale(this.catalog, this.resolved.config.cacheTtlSec);
+    return await isStale(this.catalog, this.resolved.config.cacheTtlSec, this.resolved.install);
+  }
+
+  /**
+   * True when a config, a grant or the reindex stamp changed under the catalog
+   * in memory. Unlike isStale() it ignores age, so it is what a background
+   * watcher asks: see sourcesChanged in catalog/build.ts.
+   */
+  async sourcesChanged(): Promise<boolean> {
+    return await sourcesChanged(this.catalog, this.resolved.install);
+  }
+
+  /** As sourcesChanged(), but naming the changed state; see changedSources in catalog/build.ts. */
+  async changedSources(): Promise<string | null> {
+    return await changedSources(this.catalog, this.resolved.install);
+  }
+
+  /**
+   * Asks every server again, here and in every other running router.
+   *
+   * The stamp is written first, so the catalog built here records it and this
+   * router does not then see its own request as a change. The others see it on
+   * their next look and rebuild in full: a moved stamp means a reindex was
+   * asked for, which is exactly when an unchanged entry proves nothing.
+   */
+  async reindex(): Promise<void> {
+    await requestReindex();
+    await this.refresh({ force: true });
   }
 
   /** One-line inventory used in the router tool's own description. */
@@ -186,10 +335,14 @@ export class Router {
     return `${servers.size} providers · ${parts.join(" · ")}${domains ? ` · ${domains}` : ""}`;
   }
 
-  /** The catalog's server names, for find_capabilities' description. */
-  inventory(): string {
-    const servers = [...new Set(this.catalog.capabilities.map((c) => c.server).filter(Boolean))];
-    return servers.length > 12 ? `${servers.slice(0, 12).join(", ")} +${servers.length - 12} more` : servers.join(", ");
+  /**
+   * The names the model is told to search for: every server and plugin, and
+   * every skill. Without them it has no way to connect "check my Linear
+   * issues" or "make a .docx" to the router, and works around it instead.
+   * Clipped, because the host repeats this text on every request.
+   */
+  inventory(): Inventory {
+    return inventoryOf(this.catalog.capabilities);
   }
 
   /** Total tokens the catalog would cost if every capability were exposed. */
@@ -381,4 +534,69 @@ export function parseCapabilityId(id: string): { prefix: string; server?: string
   const slash = rest.indexOf("/");
   if (slash === -1) return { prefix, name: rest };
   return { prefix, server: rest.slice(0, slash), name: rest.slice(slash + 1) };
+}
+
+/** Server and skill names, each a comma-separated list or "" when there are none. */
+export type Inventory = { servers: string; skills: string };
+
+export function inventoryOf(capabilities: Capability[]): Inventory {
+  // A plugin's server is catalogued as "plugin:server"; the plugin's name is
+  // the word a request would use, and is usually listed already.
+  const servers = capabilities
+    .map((c) => c.server?.split(":")[0])
+    .filter((s): s is string => Boolean(s));
+  const skills = capabilities.filter((c) => c.kind === "skill").map((c) => c.name);
+  return {
+    servers: clip(servers.map((label) => ({ label, count: 1 })), 320),
+    skills: clip(families(skills), 480),
+  };
+}
+
+type Entry = { label: string; count: number };
+
+/**
+ * Skill names with large families folded into one entry: five skills called
+ * cloudflare-something become "cloudflare*". A big library otherwise spends
+ * the whole budget on whichever family sorts first.
+ */
+function families(names: string[]): Entry[] {
+  const distinct = [...new Set(names)];
+  const head = (name: string) => name.split(/[-_:]/)[0]!;
+  const sizes = new Map<string, number>();
+  for (const name of distinct) sizes.set(head(name), (sizes.get(head(name)) ?? 0) + 1);
+  const out: Entry[] = [];
+  const folded = new Set<string>();
+  for (const name of distinct) {
+    const h = head(name);
+    const size = sizes.get(h)!;
+    if (size < 3) out.push({ label: name, count: 1 });
+    else if (!folded.has(h)) {
+      folded.add(h);
+      out.push({ label: `${h}*`, count: size });
+    }
+  }
+  return out;
+}
+
+/** Distinct names in catalog order, up to `maxChars`, then "+N more". */
+export function clipNames(names: string[], maxChars: number): string {
+  return clip(names.map((label) => ({ label, count: 1 })), maxChars);
+}
+
+function clip(entries: Entry[], maxChars: number): string {
+  const seen = new Set<string>();
+  const distinct = entries.filter((e) => !seen.has(e.label) && seen.add(e.label));
+  const kept: string[] = [];
+  let used = 0;
+  let rest = 0;
+  for (const entry of distinct) {
+    // The first entry is always kept, so a list is never just "+N more".
+    if (rest || (kept.length && used + entry.label.length + 2 > maxChars)) {
+      rest += entry.count;
+      continue;
+    }
+    kept.push(entry.label);
+    used += entry.label.length + 2;
+  }
+  return rest > 0 ? `${kept.join(", ")} +${rest} more` : kept.join(", ");
 }

@@ -9,11 +9,24 @@ import type { Capability } from "../types.ts";
 import { estimateTokens } from "../types.ts";
 import { regularAppFor } from "../../util/macApp.ts";
 import { serializeRefresh } from "../../config/refresh.ts";
+import { ensureManaged, isManaged } from "../../util/managed.ts";
 
 const CLIENT_INFO = { name: "autorouter", version: "0.1.0" };
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-export async function connect(entry: ServerEntry, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Client> {
+export async function connect(
+  entry: ServerEntry,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  opts: {
+    /**
+     * Someone is watching: a stdio server's stderr goes to the terminal, and
+     * `timeoutMs` is a floor rather than something startupTimeoutSec replaces.
+     * `autorouter login` uses this so a server that signs in on first run can
+     * print its URL and wait for a human.
+     */
+    interactive?: boolean;
+  } = {},
+): Promise<Client> {
   // Checked here rather than at config time because every path that spawns a
   // server — serve, re-index, adopt's probe, add — funnels through connect().
   if (entry.transport === "stdio") {
@@ -25,28 +38,45 @@ export async function connect(entry: ServerEntry, timeoutMs = DEFAULT_TIMEOUT_MS
     }
   }
 
+  // An http entry the router launches itself: have it answering first. Here for
+  // the same reason as the check above — one place every caller goes through.
+  if (isManaged(entry)) await ensureManaged(entry);
+
   const client = new Client(CLIENT_INFO, { capabilities: {} });
   const transport =
-    entry.transport === "http" ? httpTransport(entry) : stdioTransport(entry);
+    entry.transport === "http" ? httpTransport(entry) : stdioTransport(entry, opts.interactive);
 
-  const timeout = entry.transport === "stdio" && entry.startupTimeoutSec
-    ? entry.startupTimeoutSec * 1000
-    : timeoutMs;
+  const startup = entry.transport === "stdio" && entry.startupTimeoutSec ? entry.startupTimeoutSec * 1000 : 0;
+  const timeout = opts.interactive ? Math.max(timeoutMs, startup) : startup || timeoutMs;
 
-  await withTimeout(client.connect(transport), timeout, `connect to ${entry.name}`);
+  try {
+    // The SDK applies its own 60s limit to the initialize request unless told
+    // otherwise, which silently capped any longer startup_timeout_sec.
+    await withTimeout(client.connect(transport, { timeout }), timeout, `connect to ${entry.name}`);
+  } catch (err) {
+    // A timed-out stdio server is still running; closing the transport is what
+    // stops it, and nothing else holds a reference to do so later.
+    await transport.close().catch(() => {});
+    throw err;
+  }
   return client;
 }
 
-function stdioTransport(entry: Extract<ServerEntry, { transport: "stdio" }>) {
-  return new StdioClientTransport({
+function stdioTransport(entry: Extract<ServerEntry, { transport: "stdio" }>, interactive = false) {
+  const transport = new StdioClientTransport({
     command: entry.command,
     args: entry.args,
     cwd: entry.cwd,
     // Inherit the parent env so PATH-dependent commands (uvx, npx) resolve,
     // which is the single most common cause of stdio servers failing to start.
     env: { ...(process.env as Record<string, string>), ...(entry.env ?? {}) },
-    stderr: "pipe",
+    stderr: interactive ? "inherit" : "pipe",
   });
+  // Piped so a server's logging stays out of the router's own stderr, but a
+  // pipe nobody reads fills up: once it does, a chatty server blocks on its
+  // next log line and stops answering. Discard as it arrives.
+  transport.stderr?.on("data", () => {});
+  return transport;
 }
 
 function httpTransport(entry: Extract<ServerEntry, { transport: "http" }>) {
@@ -58,7 +88,7 @@ function httpTransport(entry: Extract<ServerEntry, { transport: "http" }>) {
   // Cursor, where there is no harness token to fall back on.
   const init = {
     ...(entry.headers ? { requestInit: { headers: entry.headers } } : {}),
-    authProvider: backgroundAuth(entry.name),
+    authProvider: backgroundAuth(entry.name, undefined, entry.oauth),
     fetch: serializeRefresh(entry.name, scopeAwareFetch(entry.name)),
   };
   return /\/sse\/?$/.test(url.pathname)
@@ -112,7 +142,7 @@ export async function enumerateServer(
   const caps = client.getServerCapabilities() ?? {};
 
   if (caps.tools) {
-    for (const tool of await pageThrough((cursor) => client.listTools({ cursor }), "tools")) {
+    for (const tool of await pageThrough((cursor) => client.listTools({ cursor }), "tools", true)) {
       const t = tool as any;
       out.push({
         id: `mcp:${entry.name}/${t.name}`,
@@ -167,6 +197,8 @@ export async function enumerateServer(
 async function pageThrough<K extends "tools" | "prompts" | "resources">(
   fetchPage: (cursor?: string) => Promise<any>,
   key: K,
+  /** Fail rather than return nothing when the first page cannot be fetched. */
+  required = false,
 ): Promise<any[]> {
   const items: any[] = [];
   let cursor: string | undefined;
@@ -175,8 +207,13 @@ async function pageThrough<K extends "tools" | "prompts" | "resources">(
     let page: any;
     try {
       page = await fetchPage(cursor);
-    } catch {
-      break; // Server declared the capability but does not implement the list.
+    } catch (err) {
+      // -32601: the server declared the capability but does not implement the
+      // list. Anything else on the first page of tools is a real failure (a
+      // timeout, a 403), and swallowing it cached the server as having no
+      // tools, with no error to show for it, until the TTL ran out.
+      if (required && !items.length && (err as { code?: number })?.code !== -32601) throw err;
+      break;
     }
     items.push(...(page?.[key] ?? []));
     cursor = page?.nextCursor;
