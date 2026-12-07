@@ -26,6 +26,7 @@ import {
 } from "../config/scopes.ts";
 import type { OAuthSettings, ServerEntry } from "../config/types.ts";
 import { runLocalLogin } from "./loginLocal.ts";
+import { ensureManaged, isManaged } from "../util/managed.ts";
 
 /**
  * Runs the OAuth authorization-code flow for one server and stores the grant.
@@ -121,6 +122,23 @@ export async function runLogin(opts: {
         `  autorouter login ${entry.name}`,
     };
   }
+  // A server the router runs has to be up before anything can be asked of it,
+  // and running the block as it is written now: `login` right after turning on
+  // the server's OAuth mode in `start.env` would otherwise discover against the
+  // old process, or against nothing.
+  if (isManaged(entry)) {
+    try {
+      await ensureManaged(entry, {
+        onLaunch: (restart) =>
+          console.error(
+            `${restart ? "Restarting" : "Starting"} ${entry.name}: ` +
+              `${[entry.start.command, ...entry.start.args].join(" ")}\n  Waiting for ${entry.url}…`,
+          ),
+      });
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  }
   if (opts.listScopes) return await describeScopes(entry);
 
   const configured = entry.oauth;
@@ -173,6 +191,22 @@ export async function runLogin(opts: {
 
   if (opts.device && opts.manual) {
     return { ok: false, message: "--device and --manual are different flows; pick one." };
+  }
+
+  // Asked before --force clears anything and before a browser opens: with no
+  // authorization server there is no grant to replace and no page to open.
+  if (await usesNoOAuth(entry)) {
+    return {
+      ok: true,
+      message:
+        `${entry.name} does not use OAuth, so there is nothing to log in to: it answers without a grant, ` +
+        `publishes no authorization metadata, and has no authorization endpoint.\n` +
+        `  It is usable as it is: autorouter list --server ${entry.name}\n` +
+        `  A server that reaches another service for you either signs in to it itself, usually with a link\n` +
+        `  from the first tool call that needs it, or has an OAuth mode to turn on where it is started` +
+        (isManaged(entry) ? ` (the\n  "env" of its "start" block). Turn that on and run this again.` : `.`) +
+        (configured ? `\n  The "oauth" block on ${entry.name} in the config is not used; remove it.` : ""),
+    };
   }
 
   // --force replaces a grant; it must not be a way to lose one. The old grant
@@ -251,6 +285,73 @@ export async function runLogin(opts: {
   }
   if (mode.announce) console.log(mode.announce);
   return await authorize(entry, port, want, mode.kind, mode.info);
+  }
+}
+
+/**
+ * True when an http server has no OAuth to log in to.
+ *
+ * Without this the flow carried on with whatever the spec's fallbacks produced:
+ * no metadata reads as "no registration endpoint", so the user was told to
+ * register an OAuth app for a server that has no authorization server, and with
+ * a client already configured the browser was opened on `<origin>/authorize`,
+ * which is a 404. Workspace MCP's legacy mode is such a server — it signs in to
+ * Google itself and puts nothing in front of the MCP endpoint.
+ *
+ * Three things have to hold, cheapest first. A server that wants a grant
+ * answers the first with 401, so an ordinary login pays one extra request.
+ *   - it accepts an `initialize` with no credentials,
+ *   - discovery finds no authorization-server metadata, and
+ *   - the endpoint the pre-metadata spec falls back to, `/authorize` on the
+ *     server's origin, does not exist.
+ * Anything inconclusive (a network error, a configured metadata URL that fails)
+ * is "no", so the normal flow reports it.
+ */
+export async function usesNoOAuth(
+  entry: Extract<ServerEntry, { transport: "http" }>,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const quick = () => AbortSignal.timeout(10_000);
+  try {
+    const hello = await fetchFn(entry.url, {
+      method: "POST",
+      headers: {
+        ...entry.headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "autorouter", version: "0" },
+        },
+      }),
+      signal: quick(),
+    });
+    const session = hello.headers.get("mcp-session-id");
+    await hello.body?.cancel().catch(() => {});
+    if (!hello.ok) return false;
+    // The probe opened a session it will never use; hand it back.
+    if (session) {
+      void fetchFn(entry.url, {
+        method: "DELETE",
+        headers: { ...entry.headers, "mcp-session-id": session },
+        signal: quick(),
+      }).then((r) => r.body?.cancel(), () => {});
+    }
+
+    const info = await discoverServerInfo(entry.url, entry.oauth, fetchFn);
+    if (info.authorizationServerMetadata) return false;
+
+    const fallback = await fetchFn(new URL("/authorize", entry.url), { redirect: "manual", signal: quick() });
+    await fallback.body?.cancel().catch(() => {});
+    return fallback.status === 404;
+  } catch {
+    return false;
   }
 }
 

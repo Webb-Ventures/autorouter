@@ -29,6 +29,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `autorouter login` on an http server that has no OAuth at all (Workspace MCP in
+  its default mode) says so, instead of asking for a hand-registered OAuth app
+  or opening a browser on an `/authorize` that returns 404.
+- `autorouter login` starts a server the router manages before asking what it
+  supports, and restarts it when its `start` block changed, so turning on a
+  server's OAuth mode in `start.env` and logging in is one step.
 - `adopt` no longer disables plugins that contribute things the router cannot
   stand in for. It read only `.claude-plugin/plugin.json`, so the official
   `*-lsp` plugins (no plugin.json; their marketplace entry declares
