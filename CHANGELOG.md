@@ -17,7 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `autorouter add <name> --url URL [--env K=V]… [--cwd DIR]
     [--ready-timeout S] -- <command> <args…>` registers one; `--env` is new and
     also applies to stdio servers.
-  - `autorouter stop <name>` stops it; `remove` does too.
+  - `autorouter start <name>` starts it now instead of on its first use, and
+    says whether it was already running; `autorouter stop <name>` stops it;
+    `remove` does too.
   - `start` is honoured only in the router's own config — never from a harness
     config or a repo's `.mcp.json`, and adoption strips it.
 - `oauth.authorizationParams` in an http server entry adds query parameters to

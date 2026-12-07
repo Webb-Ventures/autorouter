@@ -214,6 +214,19 @@ describe("lifecycle", () => {
     expect(await boots()).toBe(2);
   }, 30_000);
 
+  test("says whether it started, restarted or found the server running", async () => {
+    const launches: boolean[] = [];
+    const onLaunch = (restart: boolean) => launches.push(restart);
+    expect(await ensureManaged(managed("one"), { onLaunch })).toBe("started");
+    expect(await ensureManaged(managed("one"), { onLaunch })).toBe("running");
+    expect(await ensureManaged(managed("two"), { onLaunch })).toBe("restarted");
+    expect(await stopManaged(url)).toBe(true);
+    expect(await ensureManaged(managed("two"), { onLaunch })).toBe("started");
+    // Told only when a launch is coming, and whether it replaces one.
+    expect(launches).toEqual([false, true, false]);
+    expect(await boots()).toBe(3);
+  }, 30_000);
+
   test("a command that dies reports its exit and its output", async () => {
     const err = await ensureManaged(managed("x", ["--die"])).catch((e) => e as Error);
     expect(err).toBeInstanceOf(Error);

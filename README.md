@@ -368,7 +368,9 @@ which writes this, and you can write it by hand just as well:
   session that started it. A server already listening on that port, started by
   you or a launch agent, is simply used.
 - **Restarted when you edit it.** Change `start` and the next use replaces the
-  running process. `autorouter stop <name>` stops it by hand; `remove` stops it
+  running process. `autorouter start <name>` starts it now rather than on first
+  use, which is the quickest way to see whether it boots; `autorouter stop
+  <name>` stops it by hand; `remove` stops it
   too. A connection that finds the server gone starts it again and retries.
 - **Env.** The command inherits the router's environment plus `env`. A value
   written as `${NAME}` is read from the router's environment at launch instead
@@ -610,6 +612,7 @@ autorouter reindex
 autorouter add linear --url https://mcp.linear.app/mcp
 autorouter add foo -- npx -y foo-mcp
 autorouter add ws --url http://localhost:8000/mcp --env K=V -- uvx workspace-mcp --transport streamable-http
+autorouter start ws                                 # start it now instead of on first use
 autorouter stop ws                                  # stop a server the router started
 autorouter remove linear
 
