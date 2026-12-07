@@ -20,7 +20,7 @@ import { absPath, claudeInstall, discoverClaudeInstalls, installLabel, type Clau
 import { existsSync } from "node:fs";
 import { ask } from "./util/ask.ts";
 import { which } from "./util/proc.ts";
-import { isManaged, stopManaged } from "./util/managed.ts";
+import { ensureManaged, isManaged, managedLogPath, stopManaged, type ManagedEntry } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
 
@@ -60,6 +60,8 @@ const USAGE = `autorouter — one search tool instead of every tool
                                        itself: launched once, on first use, and
                                        shared by every session. --env K=V
                                        (repeatable), --cwd DIR, --ready-timeout S
+  autorouter start <name>              Start a server the router runs now,
+                                       rather than on its first use
   autorouter stop <name>               Stop a server the router started; the
                                        next use starts it again
   autorouter remove <name>             Unregister one
@@ -218,6 +220,9 @@ async function main(argv: string[]): Promise<number> {
     case "add":
       return await cmdAdd(positionals[0], flags, rest, repeated.env ?? []);
 
+    case "start":
+      return await cmdStart(positionals[0]);
+
     case "stop":
       return await cmdStop(positionals[0]);
 
@@ -261,20 +266,63 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-async function cmdStop(name: string | undefined): Promise<number> {
+/**
+ * The entry `start` and `stop` act on: one the router runs itself. Null, with
+ * the reason printed, for anything else.
+ */
+async function managedEntry(name: string | undefined, verb: "start" | "stop"): Promise<ManagedEntry | null> {
   if (!name) {
-    console.error("Usage: autorouter stop <name>");
-    return 1;
+    console.error(`Usage: autorouter ${verb} <name>`);
+    return null;
   }
   const entry = (await resolveConfig()).servers.find((s) => s.name === name);
-  if (!isManaged(entry)) {
-    console.error(
-      entry
-        ? `${name} has no "start" block, so the router does not run it.`
-        : `No server named "${name}".`,
+  if (isManaged(entry)) return entry;
+  console.error(
+    entry
+      ? `${name} has no "start" block, so the router does not run it. ` +
+          (entry.transport === "stdio"
+            ? "A stdio server is launched for each call that needs it."
+            : `Give it one with: autorouter add ${name} --url ${entry.url} -- <command> <args…>`)
+      : `No server named "${name}".`,
+  );
+  return null;
+}
+
+/**
+ * Starts a managed server ahead of its first use.
+ *
+ * Nothing requires this: any call to the server starts it. It exists for the
+ * case where that first call is the wrong moment to find out it does not boot
+ * — a missing credential, a port already taken — and for bringing it back
+ * after `stop`.
+ */
+async function cmdStart(name: string | undefined): Promise<number> {
+  const entry = await managedEntry(name, "start");
+  if (!entry) return 1;
+  const command = [entry.start.command, ...entry.start.args].join(" ");
+  try {
+    const outcome = await ensureManaged(entry, {
+      // stderr, so stdout carries only the result line.
+      onLaunch: (restart) =>
+        console.error(`${restart ? "Restarting" : "Starting"} ${entry.name}: ${command}\n  Waiting for ${entry.url}…`),
+    });
+    console.log(
+      outcome === "running"
+        ? `${entry.name} is already running at ${entry.url}.`
+        : `${outcome === "restarted" ? "Restarted" : "Started"} ${entry.name} at ${entry.url}. ` +
+            `Every session shares it. Log: ${managedLogPath(entry.url)}`,
     );
+    return 0;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     return 1;
   }
+}
+
+async function cmdStop(name: string | undefined): Promise<number> {
+  const entry = await managedEntry(name, "stop");
+  if (!entry) return 1;
+  name = entry.name;
   const stopped = await stopManaged(entry.url);
   console.log(
     stopped

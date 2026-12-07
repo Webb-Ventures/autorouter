@@ -194,8 +194,16 @@ async function logTail(url: string, lines = 15): Promise<string> {
  * but was launched from an older `start` block is restarted, so editing the
  * config takes effect without hunting down the process by hand; one that
  * something else started (the user, a launch agent) is used as it is.
+ *
+ * Reports what it took: "running" when the server was already answering (or
+ * came up under another router while this one waited), "started" and
+ * "restarted" when this call launched it. `onLaunch` fires just before a
+ * launch, which is the only branch that can take long enough to need saying.
  */
-export async function ensureManaged(entry: ManagedEntry): Promise<void> {
+export async function ensureManaged(
+  entry: ManagedEntry,
+  opts: { onLaunch?: (restart: boolean) => void } = {},
+): Promise<"running" | "started" | "restarted"> {
   const { start, url, name } = entry;
   const p = paths(url);
   const budgetMs = (start.readyTimeoutSec ?? DEFAULT_READY_TIMEOUT_SEC) * 1000;
@@ -208,7 +216,7 @@ export async function ensureManaged(entry: ManagedEntry): Promise<void> {
   await ensureDir(managedDir());
   for (;;) {
     const seen = await current();
-    if (seen.up && !seen.outdated) return;
+    if (seen.up && !seen.outdated) return "running";
     if (Date.now() > deadline) {
       throw new Error(
         `${name}: nothing answered at ${url} within ${budgetMs / 1000}s of starting ` +
@@ -224,7 +232,8 @@ export async function ensureManaged(entry: ManagedEntry): Promise<void> {
     try {
       // Re-read under the lock: the previous holder may have just finished.
       const now = await current();
-      if (now.up && !now.outdated) return;
+      if (now.up && !now.outdated) return "running";
+      const restart = !!now.state && now.outdated;
       if (now.state && now.outdated) {
         await terminate(now.state.pid);
         await rm(p.state, { force: true });
@@ -240,10 +249,11 @@ export async function ensureManaged(entry: ManagedEntry): Promise<void> {
           await rm(p.state, { force: true });
           throw err;
         }
-        return;
+        return "running";
       }
+      opts.onLaunch?.(restart);
       await launch(entry, deadline);
-      return;
+      return restart ? "restarted" : "started";
     } finally {
       await release();
     }
