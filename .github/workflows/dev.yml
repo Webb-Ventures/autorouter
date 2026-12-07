@@ -1,0 +1,209 @@
+# Deploys the dev site from the staging branch: the dev Pulumi stack (dev.autorouter.dev, with
+# Cloudflare Access in front of it), then the page with wrangler, then checks the result from
+# outside. Pull requests into staging that touch infra/pulumi get a preview of the dev stack,
+# as a comment. Laid out as mergepond's staging.yml. Setup: infra/pulumi/README.md, "The dev site".
+#
+# Dev only, from the staging branch only, in the "dev" environment. Production is deploy.yml;
+# neither workflow's jobs run on the other's branch.
+name: Deploy dev
+
+on:
+  push:
+    branches: [staging]
+    paths:
+      - "site/**"
+      - "infra/pulumi/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/dev.yml"
+  pull_request:
+    branches: [staging]
+    paths:
+      - "infra/pulumi/**"
+      - ".github/workflows/dev.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One dev deploy at a time, never cancelled halfway; previews queue per pull request.
+concurrency:
+  group: deploy-dev-${{ github.event_name == 'pull_request' && github.ref || 'stack' }}
+  cancel-in-progress: false
+
+env:
+  PULUMI_STACK: dev
+
+jobs:
+  checks:
+    # Never from another branch, whatever started the run (workflow_dispatch can pick any).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/staging'
+    uses: ./.github/workflows/ci.yml
+
+  preview:
+    name: Pulumi preview (dev)
+    # Pull requests from forks get no secrets.
+    if: >-
+      github.repository == 'Webb-Ventures/autorouter' &&
+      github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'staging' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    # For the environment's secrets.
+    environment: dev
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
+      - uses: pulumi/actions@v7 # no command: installs the CLI
+
+      # Until the dev stack is set up (README, "The dev site") there is nothing to compare against.
+      - id: ready
+        name: Is the dev stack set up?
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          ready=true
+          [ -f infra/pulumi/Pulumi.dev.yaml ] || ready=false
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] && [ -n "$CLOUDFLARE_API_TOKEN" ] || ready=false
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - id: preview
+        name: Preview
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PULUMI_SKIP_UPDATE_CHECK: "true"
+        run: |
+          set +e
+          bash infra/pulumi/scripts/deploy.sh preview --color never > "$RUNNER_TEMP/preview.txt" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/preview.txt"
+          echo "ok=$([ "$status" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      # In the run's summary, and on the pull request as one comment that each push rewrites.
+      - name: Report
+        if: always() && steps.ready.outputs.ready != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READY: ${{ steps.ready.outputs.ready }}
+          OK: ${{ steps.preview.outputs.ok }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "### Pulumi preview (dev)"
+            echo
+            if [ "$READY" != true ]; then
+              echo "The dev stack isn't set up yet (infra/pulumi/README.md, \"The dev site\"), so there is nothing to compare against."
+            else
+              [ "$OK" = true ] || echo "**The preview failed.**"
+              echo "What \`pulumi up\` would change on dev at ${GITHUB_SHA::7} ([run]($RUN_URL)):"
+              echo
+              echo '```'
+              tail -c 60000 "$RUNNER_TEMP/preview.txt"
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file "$RUNNER_TEMP/report.md"
+
+  deploy:
+    name: Deploy dev
+    needs: checks
+    # Never from another branch, whatever started the run (workflow_dispatch can pick any).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: dev
+      url: https://dev.autorouter.dev
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # scripts/setup.sh writes the stack file. Without it the dev site was never asked for, so
+      # the run says so and deploys nothing. With it, a missing secret is a mistake and fails.
+      - id: ready
+        name: Is the dev stack set up?
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ ! -f infra/pulumi/Pulumi.dev.yaml ]; then
+            echo "::warning::The dev stack isn't set up (infra/pulumi/README.md, \"The dev site\"): nothing deployed."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$PULUMI_CONFIG_PASSPHRASE" ] || [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Pulumi.dev.yaml is committed but the dev environment has no secrets (infra/pulumi/README.md, \"The dev site\")."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        if: steps.ready.outputs.ready == 'true'
+        with:
+          node-version: "22"
+      - run: pnpm install --frozen-lockfile --filter @autorouter/site --filter @autorouter/infra
+        if: steps.ready.outputs.ready == 'true'
+      - uses: pulumi/actions@v7 # no command: installs the CLI
+        if: steps.ready.outputs.ready == 'true'
+
+      # The dev hostname, the Worker it attaches to, and Access in front of both. The gate is
+      # made before the hostname, so the hostname never answers without it.
+      - name: Cloudflare (Pulumi, dev stack)
+        if: steps.ready.outputs.ready == 'true'
+        run: bash infra/pulumi/scripts/deploy.sh up --color never
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PULUMI_SKIP_UPDATE_CHECK: "true"
+
+      - name: Website Worker (autorouter-web-dev)
+        if: steps.ready.outputs.ready == 'true'
+        run: pnpm --filter @autorouter/site run deploy:dev
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      # The CI service token gets the checks through Access; it comes from the stack, so it's
+      # never stored in GitHub, and is masked before anything can print it.
+      - name: Check dev from outside
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PULUMI_SKIP_UPDATE_CHECK: "true"
+        run: |
+          id="$(bash infra/pulumi/scripts/run.sh pulumi stack output --stack dev ciAccessClientId)"
+          secret="$(bash infra/pulumi/scripts/run.sh pulumi stack output --stack dev ciAccessClientSecret --show-secrets)"
+          echo "::add-mask::$secret"
+          CF_ACCESS_CLIENT_ID="$id" CF_ACCESS_CLIENT_SECRET="$secret" bash infra/pulumi/scripts/check-dev.sh

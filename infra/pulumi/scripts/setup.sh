@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Sets up the production stack from infra/pulumi/.env (copy .env.example), then previews it.
+# Sets up a stack from infra/pulumi/.env (copy .env.example), then previews it.
 #
-#   bash infra/pulumi/scripts/setup.sh
+#   bash infra/pulumi/scripts/setup.sh                    # production: autorouter.dev
+#   PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh   # dev: dev.autorouter.dev, behind Access
 #
 # 1. Logs in to the autorouter-pulumi-state bucket and installs the providers.
-# 2. Creates the production stack if it's missing and sets its config.
+# 2. Creates the stack if it's missing and sets its config.
 # 3. Previews: what `deploy.sh up` will do.
 #
 # Safe to run again.
@@ -19,6 +20,9 @@ die() { printf '  ✗ %s\n' "$*" >&2; exit 1; }
 for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ZONE_ID; do
   [ -n "${!name:-}" ] || die "set $name in $env_file"
 done
+if [ "$PULUMI_STACK" = dev ]; then
+  [ -n "${DEV_ACCESS_EMAILS:-}" ] || die "set DEV_ACCESS_EMAILS in $env_file: who may sign in to dev.autorouter.dev"
+fi
 for tool in pulumi pnpm node curl jq; do
   command -v "$tool" >/dev/null || die "$tool isn't installed"
 done
@@ -32,6 +36,13 @@ if [ "$status" != active ]; then
     -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -r '.result.status // empty') || true
 fi
 [ "$status" = active ] || die "CLOUDFLARE_API_TOKEN isn't an active Cloudflare API token"
+if [ "$PULUMI_STACK" = dev ]; then
+  # The dev stack makes an Access application, two policies and a service token.
+  curl -fs "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps?per_page=1" \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" >/dev/null ||
+    die "CLOUDFLARE_API_TOKEN can't read Access. Turn on Zero Trust for the account, and give the token Account: Access: Apps and Policies Edit, Access: Service Tokens Edit"
+  ok "the token can reach Access"
+fi
 pulumi login >/dev/null || die "couldn't open ${PULUMI_BACKEND_URL%%\?*}: does the bucket exist, and can the key read and write it?"
 ok "state: ${PULUMI_BACKEND_URL%%\?*}"
 pulumi install >/dev/null 2>&1 || die "pulumi install failed: run it in infra/pulumi to see why"
@@ -44,8 +55,15 @@ ok "selected $PULUMI_STACK"
 # Both ids are stored encrypted: this repository is public and the stack file is committed.
 pulumi config set --secret autorouter:cloudflareAccountId -- "$CLOUDFLARE_ACCOUNT_ID" >/dev/null
 pulumi config set --secret autorouter:cloudflareZoneId -- "$CLOUDFLARE_ZONE_ID" >/dev/null
+if [ "$PULUMI_STACK" = dev ]; then
+  pulumi config set --secret autorouter:accessEmails -- "$DEV_ACCESS_EMAILS" >/dev/null
+fi
 ok "config set (Pulumi.$PULUMI_STACK.yaml: commit it; its values are encrypted)"
 
 step "Preview"
 bash "$pulumi_dir/scripts/deploy.sh" preview
-printf '\nNext: bash infra/pulumi/scripts/deploy.sh up, then bash infra/pulumi/scripts/run.sh pnpm --filter @autorouter/site run deploy\n'
+if [ "$PULUMI_STACK" = dev ]; then
+  printf '\nNext: commit Pulumi.dev.yaml. A merge to staging applies it and deploys the dev site (README.md, "The dev site").\n'
+else
+  printf '\nNext: commit Pulumi.production.yaml. A merge to main applies it and deploys the page once approved (README.md, "Deploying from CI").\n'
+fi

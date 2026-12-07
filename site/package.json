@@ -8,7 +8,8 @@
     "dev": "next dev",
     "build": "next build",
     "preview": "next build && wrangler dev",
-    "deploy": "next build && wrangler deploy",
+    "deploy": "next build && wrangler deploy --env=\"\"",
+    "deploy:dev": "next build && wrangler deploy --env dev",
     "test": "vitest run",
     "typecheck": "next typegen && tsc --noEmit -p ."
   },

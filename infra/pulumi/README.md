@@ -7,19 +7,30 @@ uploads the Worker's code.
 | ------------------------------------------------------------------------- | -------------- |
 | `autorouter.dev` and `www.autorouter.dev` as Workers custom domains       | `src/index.ts` |
 | The `autorouter-web` Worker's existence (a placeholder until first deploy) | `src/providers/worker.ts` |
+| Dev: `dev.autorouter.dev` on its own Worker, `autorouter-web-dev`          | `src/index.ts` |
+| Dev: Cloudflare Access in front of `dev.autorouter.dev`                    | `src/index.ts` |
 
 `src/names.ts` holds every name the stack and `site/wrangler.jsonc` share, and
 `test/names.test.ts` fails if they drift apart, or if `wrangler.jsonc` starts making routes or
 domains itself.
 
-One stack, `production`. Local development needs none of this: in `site/`, `pnpm dev` runs
-Next.js and `pnpm preview` serves the built page with wrangler.
+Two stacks run the same program:
+
+| Stack        | Site                                      | Worker               | Deployed from      |
+| ------------ | ----------------------------------------- | -------------------- | ------------------ |
+| `production` | `autorouter.dev`, public                  | `autorouter-web`     | `main`, approved   |
+| `dev`        | `dev.autorouter.dev`, behind Access       | `autorouter-web-dev` | `staging`          |
+
+The scripts work on `production` unless `PULUMI_STACK=dev` is set. Local development needs
+neither: in `site/`, `pnpm dev` runs Next.js and `pnpm preview` serves the built page with
+wrangler.
 
 ## State
 
 The state lives in its own R2 bucket, `autorouter-pulumi-state`, apart from every other
-project's (`scripts/env.sh` sets `PULUMI_BACKEND_URL`). The stack's config is encrypted with
-`PULUMI_CONFIG_PASSPHRASE`, so `Pulumi.production.yaml` is committed. The account and zone ids
+project's (`scripts/env.sh` sets `PULUMI_BACKEND_URL`). Both stacks keep theirs there. A
+stack's config is encrypted with `PULUMI_CONFIG_PASSPHRASE`, so `Pulumi.production.yaml` and
+`Pulumi.dev.yaml` are committed. The account and zone ids, and the addresses allowed into dev,
 are stored as secrets too, because this repository is public.
 
 ## First time
@@ -31,7 +42,8 @@ are stored as secrets too, because this repository is public.
    bucket only.
 3. Make Pulumi's API token (My Profile → API Tokens → Create custom token):
    - Zone, autorouter.dev: DNS Edit, Workers Routes Edit
-   - Account: Workers Scripts Edit
+   - Account: Workers Scripts Edit (and two Access permissions if you want the dev site:
+     "The dev site" below)
 4. Copy `.env.example` to `.env` and fill it in.
 5. Set up and preview:
 
@@ -88,6 +100,7 @@ The two environments (Settings → Environments):
 | --------------- | ----------------- | -------------------------------------------------- |
 | `infra-preview` | the preview job   | none: it changes nothing, and pull requests use it |
 | `production`    | the deploy job    | required reviewers; deployment branches: `main`    |
+| `dev`           | all of `dev.yml`  | none ("The dev site" below)                        |
 
 Each holds the same five secrets: `PULUMI_STATE_ACCESS_KEY_ID`,
 `PULUMI_STATE_SECRET_ACCESS_KEY`, `PULUMI_CONFIG_PASSPHRASE`, `CLOUDFLARE_ACCOUNT_ID` and
@@ -102,6 +115,7 @@ To make the environments again, with yourself as the reviewer:
 
 ```bash
 gh api --method PUT repos/Webb-Ventures/autorouter/environments/infra-preview
+gh api --method PUT repos/Webb-Ventures/autorouter/environments/dev
 gh api --method PUT repos/Webb-Ventures/autorouter/environments/production \
   -f "reviewers[][type]=User" -F "reviewers[][id]=$(gh api user --jq .id)" \
   -F "deployment_branch_policy[protected_branches]=false" \
@@ -109,6 +123,60 @@ gh api --method PUT repos/Webb-Ventures/autorouter/environments/production \
 gh api --method POST repos/Webb-Ventures/autorouter/environments/production/deployment-branch-policies \
   -f name=main
 ```
+
+## The dev site
+
+`dev.autorouter.dev` is the same page, built from the `staging` branch, on its own Worker.
+Cloudflare Access sits in front of the hostname: the addresses in `DEV_ACCESS_EMAILS` sign in
+through Access, and nobody else reaches the Worker. The stack makes the
+Access application before the hostname, so the hostname never answers without it. The dev
+Worker has no `workers.dev` or preview address, which would be a way around Access, and it
+asks not to be indexed (`X-Robots-Tag`, and a `robots.txt` that disallows everything).
+
+Set it up once:
+
+1. Turn on Zero Trust for the Cloudflare account (the dashboard's Zero Trust page; the free
+   plan is enough) and pick a team name. People sign in with the account's login methods
+   (Zero Trust → Settings → Authentication); One-time PIN needs no identity provider.
+2. Give `CLOUDFLARE_API_TOKEN` two more account permissions: Access: Apps and Policies Edit,
+   and Access: Service Tokens Edit.
+3. In `.env`, set `DEV_ACCESS_EMAILS` to the addresses that may sign in, comma-separated.
+4. Set up the stack and preview it:
+
+   ```bash
+   PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh
+   ```
+
+   Commit the `Pulumi.dev.yaml` it writes. Until it is committed the dev workflow deploys
+   nothing and says so.
+
+5. Give the `dev` environment the same values:
+
+   ```bash
+   gh secret set --env dev --env-file infra/pulumi/.env
+   ```
+
+`.github/workflows/dev.yml` then does the rest, laid out as mergepond's `staging.yml`:
+
+- **A pull request into `staging`** that touches `infra/pulumi/` gets a preview of the dev
+  stack, as a comment.
+- **A merge to `staging`** that touches `site/`, `infra/pulumi/` or the lockfile runs `ci.yml`,
+  applies the dev stack, deploys the page to `autorouter-web-dev`, and runs
+  `scripts/check-dev.sh`: a request without a token must not get the page, and one with the
+  stack's CI service token must get it, with the no-index header. No approval: it is dev.
+
+The CI token is made by the stack and read from its outputs (`ciAccessClientId`,
+`ciAccessClientSecret`), so it is never stored in GitHub. It lasts a year
+(`ciAccessTokenExpiresAt`); refresh it in Zero Trust → Access → Service auth before then.
+
+To change who may sign in, edit `DEV_ACCESS_EMAILS`, run step 4 again and commit the stack
+file. `test/stacks.test.ts` fails if production gains an Access resource, if dev's hostname
+stops depending on its gate, or if the application gets a policy other than those two.
+
+The `dev` environment has no reviewers, and pull requests into `staging` from this
+repository's branches run with its secrets. It holds the same token and state key as
+`production` unless you give it its own: a token limited to what dev needs is safer, though
+both stacks' state is in the one bucket, so the state key reaches both either way.
 
 ## By hand
 
@@ -121,7 +189,8 @@ bash infra/pulumi/scripts/run.sh pulumi stack output              # hostnames, u
 bash infra/pulumi/scripts/run.sh pnpm --filter @autorouter/site run deploy  # ship the page
 ```
 
-A change to hostnames goes in `src/names.ts`.
+For the dev stack, put `PULUMI_STACK=dev` in front of each, and ship the page with
+`run deploy:dev`. A change to hostnames goes in `src/names.ts`.
 
 ## Checks
 

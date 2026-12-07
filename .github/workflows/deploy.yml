@@ -3,8 +3,10 @@
 # as a comment. Laid out as mergepond's deploy.yml. Secrets and setup: infra/pulumi/README.md,
 # "Deploying from CI".
 #
-# Production only, from main only. The deploy job waits for a required reviewer of the
-# "production" environment; the preview that reviewer reads is in the run's summary.
+# Production only, from main only. The dev site (the staging branch, its own stack and
+# environment) is dev.yml; neither workflow's jobs run on the other's branch. The deploy job
+# waits for a required reviewer of the "production" environment; the preview that reviewer
+# reads is in the run's summary.
 name: Deploy
 
 on:
@@ -31,6 +33,9 @@ permissions:
 concurrency:
   group: deploy-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
   cancel-in-progress: false
+
+env:
+  PULUMI_STACK: production
 
 jobs:
   checks:

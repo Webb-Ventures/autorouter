@@ -1,6 +1,7 @@
-// autorouter.dev: the landing page, built by `next build` into out/. autorouter.dev and www.autorouter.dev are custom
-// domains that Pulumi (infra/pulumi) manages; wrangler only uploads code, so there are
-// no routes here (infra/pulumi/test/names.test.ts fails if one is added).
+// autorouter.dev: the landing page, built by `next build` into out/. autorouter.dev and
+// www.autorouter.dev are custom domains that Pulumi (infra/pulumi) manages; wrangler only
+// uploads code, so there are no routes here (infra/pulumi/test/names.test.ts fails if one
+// is added).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "autorouter-web",
@@ -15,5 +16,16 @@
     "not_found_handling": "404-page"
   },
   "observability": { "enabled": true },
-  "workers_dev": false
+  // No workers.dev or preview addresses: on dev they would be a way around Access.
+  "workers_dev": false,
+  "preview_urls": false,
+  // The dev site, deployed from the staging branch with `wrangler deploy --env dev`.
+  // dev.autorouter.dev is its custom domain, behind Cloudflare Access; both are Pulumi's
+  // dev stack. Everything above is inherited.
+  "env": {
+    "dev": {
+      "name": "autorouter-web-dev",
+      "vars": { "STAGE": "dev" }
+    }
+  }
 }

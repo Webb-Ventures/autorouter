@@ -3,7 +3,13 @@
 
 export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
+  /** "dev" on the dev Worker (wrangler.jsonc, env.dev); unset in production. */
+  STAGE?: string;
 }
+
+/** What the dev site tells crawlers, should one ever get past Cloudflare Access. */
+export const NOINDEX = "noindex, nofollow";
+export const ROBOTS_DISALLOW_ALL = "User-agent: *\nDisallow: /\n";
 
 export const CANONICAL_HOST = "autorouter.dev";
 
