@@ -24,7 +24,7 @@ import { ensureManaged, isManaged, managedLogPath, stopManaged, type ManagedEntr
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.3.7";
 
 const USAGE = `autorouter — one search tool instead of every tool
 
