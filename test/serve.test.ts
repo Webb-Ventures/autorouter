@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tokensOf } from "../src/util/compact.ts";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -614,6 +615,152 @@ describe("auto-adopt inside a running server", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 40_000);
+});
+
+describe("servers added while a session is running", () => {
+  /** A serve process over a scratch dir the test keeps writing to. */
+  async function session(dir: string, clientName: string, env: Record<string, string> = {}) {
+    const client = new Client({ name: clientName, version: "2.1.240" }, { capabilities: {} });
+    let listChanged = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      listChanged++;
+    });
+    await client.connect(
+      new StdioClientTransport({
+        command: "bun",
+        args: ["run", CLI, "serve"],
+        env: {
+          ...process.env,
+          AUTOROUTER_CONFIG: join(dir, "autorouter.json"),
+          AUTOROUTER_CACHE_DIR: join(dir, "cache"),
+          AUTOROUTER_HOME: dir,
+          ...env,
+        },
+        stderr: "ignore",
+      }),
+    );
+    return { client, listChanged: () => listChanged };
+  }
+
+  const fake = (log: string) => ({ command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: log } });
+  const config = (dir: string, servers: Record<string, unknown>) =>
+    writeFile(
+      join(dir, "autorouter.json"),
+      JSON.stringify({ import: [], skillPaths: [], selector: { mode: "off" }, servers }),
+    );
+  const lines = async (path: string) => (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+  async function until(what: () => boolean | Promise<boolean>, ms = 15_000): Promise<boolean> {
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (await what()) return true;
+    return false;
+  }
+
+  /**
+   * Nothing here searches before the server is expected to be there. That is
+   * the case the watch exists for: `autorouter add` in a terminal, or an agent
+   * in another session, while this one sits idle.
+   */
+  test("an idle session picks one up and tells the host its tools changed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-watch-"));
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
+    const { client, listChanged } = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
+    try {
+      const find = async () =>
+        (await client.listTools()).tools.find((t) => t.name === "find_capabilities")!.description!;
+      expect(await find()).not.toContain("late");
+      const before = listChanged();
+
+      await config(dir, { fake: fake(join(dir, "fake.log")), late: fake(join(dir, "late.log")) });
+      expect(await until(() => listChanged() > before)).toBe(true);
+      // The name is how the model learns the server exists at all.
+      expect(await find()).toContain("late");
+      // The others were not launched again to learn that.
+      expect(await lines(join(dir, "fake.log"))).toBe(1);
+
+      const res: any = await client.callTool({
+        name: "find_capabilities",
+        arguments: { query: "list database backups", server: "late" },
+      });
+      expect(res.content[0].text).toContain("[autorouter] late was added: ");
+      expect(res.content[0].text).toContain("mcp:late/list_backups");
+      // Said once.
+      const again: any = await client.callTool({ name: "find_capabilities", arguments: { query: "list database backups" } });
+      expect(again.content[0].text).not.toContain("was added");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("a host that never re-lists its tools still gets it on the next call, by id", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-miss-"));
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
+    // Codex ignores tools/list_changed; with the watch off, nothing but this
+    // call can notice the edit.
+    const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    try {
+      await config(dir, { fake: fake(join(dir, "fake.log")), late: fake(join(dir, "late.log")) });
+      const res: any = await client.callTool({
+        name: "call_capability",
+        arguments: { id: "mcp:late/list_backups", arguments: {} },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(JSON.stringify(res.content)).not.toContain("No capability with id");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("a server that was added but cannot start is reported, not silently absent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-broken-"));
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
+    const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    try {
+      await config(dir, {
+        fake: fake(join(dir, "fake.log")),
+        broken: { command: "autorouter-no-such-binary" },
+      });
+      const res: any = await client.callTool({ name: "find_capabilities", arguments: { query: "list database backups" } });
+      expect(res.content[0].text).toContain("[autorouter] broken was added but could not be indexed");
+    } finally {
+      await client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
+  test("reindex: true asks every server again, here and in the other sessions", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autorouter-reindex-"));
+    const log = join(dir, "fake.log");
+    await config(dir, { fake: fake(log) });
+    const a = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
+    const b = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
+    try {
+      // Both are up and settled; the second may have started from the first's cache.
+      await a.client.callTool({ name: "find_capabilities", arguments: { query: "anything" } });
+      await b.client.callTool({ name: "find_capabilities", arguments: { query: "anything" } });
+      const before = await lines(log);
+
+      const res: any = await a.client.callTool({
+        name: "find_capabilities",
+        arguments: { query: "list database backups", reindex: true },
+      });
+      expect(res.content[0].text).toContain("[autorouter] Reindexed: ");
+      expect(res.content[0].text).toContain("mcp:fake/list_backups");
+      // No file of b's moved; the request alone reaches it.
+      expect(await until(async () => (await lines(log)) >= before + 2)).toBe(true);
+
+      // A model that sets the flag on every search does not reconnect each time.
+      const settled = await lines(log);
+      const again: any = await a.client.callTool({ name: "find_capabilities", arguments: { query: "", reindex: true } });
+      expect(again.content[0].text).toContain("not repeated");
+      await Bun.sleep(600);
+      expect(await lines(log)).toBe(settled);
+    } finally {
+      await a.client.close();
+      await b.client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("large results", () => {

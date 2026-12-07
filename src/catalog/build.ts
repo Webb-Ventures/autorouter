@@ -44,7 +44,49 @@ export type BuildOptions = {
    * capability ids embed the name and dedupe may have renamed or folded it.
    */
   reuse?: { entry: ServerEntry; capabilities: Capability[] };
+  /**
+   * The build this one replaces, when the rebuild was set off by a changed
+   * file rather than by age or by someone asking for it.
+   *
+   * A server whose entry and grant are as they were keeps the capabilities it
+   * had, and is not connected to. Every running router rebuilds when a config
+   * changes, within seconds of the edit now that they watch for it, and most
+   * such edits add or change one server: reconnecting to all the others, in
+   * every session at once, was the whole cost of picking it up. What an
+   * unchanged server lists is refreshed by age and by an explicit reindex, as
+   * it was before.
+   */
+  previous?: { catalog: Catalog; servers: ServerEntry[] };
 };
+
+/**
+ * A file every catalog lists as a source, rewritten when someone asks for a
+ * reindex. That request has to reach routers in other processes, serving other
+ * directories, whose own sources did not move: a server that was down when it
+ * was indexed, or one whose tool list changed, leaves no file behind.
+ */
+export function reindexStampPath(): string {
+  return join(cacheDir(), "reindex");
+}
+
+/** True when a reindex was asked for since `catalog` was built. */
+export async function reindexRequested(catalog: Catalog): Promise<boolean> {
+  const stamp = reindexStampPath();
+  let now = "missing";
+  try {
+    const s = await stat(stamp);
+    now = `${s.mtimeMs}:${s.size}`;
+  } catch {}
+  return (catalog.sources[stamp] ?? "missing") !== now;
+}
+
+/** Marks every catalog stale, in this process and in every running router. */
+export async function requestReindex(): Promise<void> {
+  await ensureDir(cacheDir());
+  // The length varies with the pid and the fingerprint is mtime plus size, so
+  // two requests inside one mtime tick still differ more often than not.
+  await writeText(reindexStampPath(), `${Date.now()} ${process.pid} ${Math.random().toString(36).slice(2)}\n`);
+}
 
 export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions = {}): Promise<Catalog> {
   const { config, servers, cwd, configPath } = resolved;
@@ -55,7 +97,8 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   // out of date.
   // With no config yet, watch where one would be created: `autorouter add`
   // writes it there, and a running router has to notice.
-  const sourceFiles: string[] = [configPath ?? routerConfigPath(null), ...resolved.sources];
+  const sourceFiles: string[] = [configPath ?? routerConfigPath(null), reindexStampPath(), ...resolved.sources];
+  const kept = await unchangedServers(servers, opts.previous);
 
   // A grant is a real input to the catalog: an unauthorized server contributes
   // zero capabilities, so obtaining a token changes the result as surely as
@@ -84,7 +127,7 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
     // Servers are enumerated concurrently; one bad server must not block the rest.
     Promise.all(
       servers.map(async (entry) => {
-        const reused = reusable(entry, opts.reuse);
+        const reused = reusable(entry, opts.reuse) ?? kept.get(entry.name);
         if (reused) return { entry, caps: reused };
         let client;
         try {
@@ -125,13 +168,58 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   };
 }
 
+/**
+ * What decides what gets launched or fetched. Origin records which configs
+ * listed the server and a sign-in command is never used to enumerate.
+ */
+function launchKey(e: ServerEntry): string {
+  return JSON.stringify({ ...e, origin: undefined, login: undefined });
+}
+
 /** The reused capabilities, when `entry` is exactly the server they came from. */
 function reusable(entry: ServerEntry, reuse: BuildOptions["reuse"]): Capability[] | null {
   if (!reuse || entry.name !== reuse.entry.name) return null;
-  // Origin records which configs listed it and a sign-in command is never
-  // used to enumerate; everything else decides what gets launched or fetched.
-  const launch = (e: ServerEntry) => JSON.stringify({ ...e, origin: undefined, login: undefined });
-  return launch(entry) === launch(reuse.entry) ? reuse.capabilities : null;
+  return launchKey(entry) === launchKey(reuse.entry) ? reuse.capabilities : null;
+}
+
+/**
+ * The servers a rebuild need not connect to, with the capabilities they had.
+ *
+ * One qualifies when the previous build reached it, its entry would launch or
+ * fetch exactly the same thing, and its grant is in the state that build saw.
+ * A server that failed last time is always tried again: that failure is often
+ * the reason for the edit.
+ */
+async function unchangedServers(
+  servers: ServerEntry[],
+  previous: BuildOptions["previous"],
+): Promise<Map<string, Capability[]>> {
+  const kept = new Map<string, Capability[]>();
+  if (!previous) return kept;
+  const before = new Map(previous.servers.map((s) => [s.name, s]));
+  const caps = new Map<string, Capability[]>();
+  for (const cap of previous.catalog.capabilities) {
+    // Skills and plugin assets carry no server, or a plugin's name; what a
+    // server entry enumerated is keyed by the entry's name, under these ids.
+    if (!cap.server || !["mcp", "prompt", "resource"].some((k) => cap.id.startsWith(`${k}:${cap.server}/`))) continue;
+    const list = caps.get(cap.server);
+    if (list) list.push(cap);
+    else caps.set(cap.server, [cap]);
+  }
+  await Promise.all(
+    servers.map(async (entry) => {
+      const was = before.get(entry.name);
+      if (!was || launchKey(was) !== launchKey(entry)) return;
+      if (entry.name in previous.catalog.errors) return;
+      if (entry.transport === "http") {
+        const path = authPath(entry.name);
+        const now = (await hasAccessToken(path)) ? "granted" : "none";
+        if (previous.catalog.sources[`${AUTH}${path}`] !== now) return;
+      }
+      kept.set(entry.name, caps.get(entry.name) ?? []);
+    }),
+  );
+  return kept;
 }
 
 /**
@@ -390,12 +478,46 @@ export async function isStale(
   /** The install the catalog was built for (default: the active one). */
   install: ClaudeInstall = claudeInstall(),
 ): Promise<boolean> {
-  if (Date.now() - catalog.builtAt > ttlSec * 1000) return true;
-  const current = await fingerprint(Object.keys(catalog.sources), catalog.cwd, install, catalog.sources);
-  for (const [file, fp] of Object.entries(catalog.sources)) {
-    if (!sameSource(fp, current[file])) return true;
-  }
-  return false;
+  if (agedOut(catalog, ttlSec)) return true;
+  return await sourcesChanged(catalog, install);
+}
+
+/** Past the TTL: what the servers list may have changed with no file to show it. */
+export function agedOut(catalog: Catalog, ttlSec: number): boolean {
+  return Date.now() - catalog.builtAt > ttlSec * 1000;
+}
+
+/**
+ * True when a source file, a grant or the reindex stamp differs from what the
+ * catalog was built from. The half of staleness that is cheap enough to ask
+ * every few seconds, and the only half a background watcher should act on:
+ * rebuilding on age alone would reconnect an idle session to every server
+ * every TTL for nobody.
+ */
+export async function sourcesChanged(
+  catalog: Catalog,
+  install: ClaudeInstall = claudeInstall(),
+): Promise<boolean> {
+  return (await changedSources(catalog, install)) !== null;
+}
+
+/**
+ * Null when nothing changed, otherwise a value that identifies the state the
+ * sources are in now. A watcher whose rebuild failed keeps it, to tell "still
+ * the edit I could not use" from "edited again" without rebuilding to find out.
+ */
+export async function changedSources(
+  catalog: Catalog,
+  install: ClaudeInstall = claudeInstall(),
+): Promise<string | null> {
+  // A catalog from before the stamp existed is measured against "no stamp",
+  // so the first reindex request reaches it too.
+  const recorded: Record<string, string> = { [reindexStampPath()]: "missing", ...catalog.sources };
+  const current = await fingerprint(Object.keys(recorded), catalog.cwd, install, catalog.sources);
+  const moved = Object.entries(recorded)
+    .filter(([file, fp]) => !sameSource(fp, current[file]))
+    .map(([file]) => `${file}=${current[file]}`);
+  return moved.length ? moved.sort().join("\n") : null;
 }
 
 /**
