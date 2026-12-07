@@ -9,6 +9,9 @@ that update to the branch, publishes to npm and the
 registries accept the release, so a failed publish never tags an unpublished
 commit.
 
+Before a release, every change is already on npm as a pre-release build: merging to
+`staging` publishes one under the `dev` tag. See [Pre-releases from staging](#pre-releases-from-staging).
+
 ## One-time setup
 
 Publishing uses **npm trusted publishing** (OIDC) and the MCP registry's
@@ -25,7 +28,7 @@ manually:
 
 ```sh
 npm login
-bun run build
+pnpm run build
 npm publish --access public      # from a clean checkout of the tag
 ```
 
@@ -97,7 +100,7 @@ VERSION=0.2.0
 # 1. move the Unreleased section of CHANGELOG.md under a new heading
 
 # 2. check locally
-bun test && bun run typecheck && bun run build
+pnpm test && pnpm run typecheck && pnpm run build
 
 # 3. commit, create the release branch, and push it
 git commit -am "Release v$VERSION"
@@ -113,6 +116,41 @@ because npm versions and git tags are immutable once out.
 Any later push to the same release branch starts the workflow again. Once its tag
 exists, it must still point to that branch's commit; the workflow refuses to move
 an existing release tag.
+
+## Pre-releases from staging
+
+Changes land on `staging` first. Every push to it that changes the package (a merged pull
+request, usually) runs the same `publish.yml` and publishes a pre-release build to npm:
+
+```sh
+npx autorouter-mcp@dev --version       # autorouter 0.3.9-dev.57
+npm install -g autorouter-mcp@dev
+```
+
+- **The version** is `<next version>-dev.<run number>`
+  (`.github/scripts/prerelease-version.mjs`). The next version is the patch after the newest
+  release on npm, or `package.json`'s own version when someone has set it ahead of npm for
+  the coming release. The run number makes each build newer than the last, and a pre-release
+  of `X.Y.Z` sorts below `X.Y.Z`, so the real release still wins.
+- **The tag** is `dev`, never `latest`: `npm install autorouter-mcp` and `npx autorouter-mcp`
+  keep giving the last release, and `autorouter update` never moves anyone onto a `dev` build.
+- **Nothing else happens.** No commit (the version is written into the runner's checkout
+  only), no git tag, no GitHub release, nothing sent to the MCP registry.
+- **Only when the package changed.** A push that touches only `site/`, `infra/` or other files
+  the tarball isn't built from publishes nothing; the run's summary says which it was.
+- It runs the same typecheck, tests, build and built-CLI tests as a release before publishing.
+
+It uses the same trusted publisher as a release (same workflow file, no environment), so
+there is nothing more to set up on npmjs.com. That also means anyone who can push to `staging`
+can publish a `dev` build: protect the branch (require a pull request) as `main` is.
+
+Re-running a run publishes nothing new: the version is the run's, and it is already on npm.
+To take a bad build out of circulation, point the tag back at a good one
+(`npm dist-tag add autorouter-mcp@<version> dev`) or deprecate it (`npm deprecate`).
+
+From `staging`, open a pull request into `main`. That is where the site's infrastructure is
+previewed and, once merged and approved, deployed (`infra/pulumi/README.md`, "Deploying from
+CI"). A release is then cut from `main` as above.
 
 ## If it fails halfway
 

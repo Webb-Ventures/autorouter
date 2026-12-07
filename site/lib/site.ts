@@ -1,0 +1,18 @@
+// What the page says about itself, in one place: metadata, structured data, the
+// sitemap and the social image all read from here.
+
+import { CANONICAL_HOST } from "../worker/config";
+
+export const SITE = {
+  name: "autorouter",
+  url: `https://${CANONICAL_HOST}`,
+  title: "autorouter: an MCP router for Claude Code, Codex, Cursor and VS Code",
+  headline: "One tool instead of every tool.",
+  description:
+    "autorouter is an MCP server that keeps a handful of tools in context and puts every other server, skill and plugin behind one search. Open source, for Claude Code, Codex, Cursor and VS Code.",
+  install: "npm install -g autorouter-mcp",
+  repo: "https://github.com/Webb-Ventures/autorouter",
+  npm: "https://www.npmjs.com/package/autorouter-mcp",
+  publisher: { name: "Webb Ventures", url: "https://github.com/Webb-Ventures" },
+  colors: { paper: "#17121f", stage: "#1f1730", ink: "#efe9f7", violet: "#9a7bff", peach: "#ffb48a", rule: "#3a2f4c", muted: "#a79bb8" },
+} as const;

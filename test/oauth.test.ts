@@ -1,5 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, stat, readFile } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, stat, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -57,14 +57,14 @@ describe("oauth token store", () => {
     // write could silently widen permissions on a bearer token.
     await writeAuth("linear", { codeVerifier: "v" });
     await writeAuth("linear", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const files = await Bun.$`ls ${oauthDir()}`.text();
+    const files = (await readdir(oauthDir())).join("\n");
     const path = join(oauthDir(), files.trim().split("\n")[0]!);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   test("sanitises namespaced server names into one path segment", async () => {
     await writeAuth("plugin:datadog:mcp", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const listing = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const listing = ((await readdir(oauthDir())).join("\n")).trim();
     expect(listing).not.toContain("/");
     expect(await hasAuth("plugin:datadog:mcp")).toBe(true);
   });
@@ -110,8 +110,8 @@ describe("oauth token store", () => {
 
   test("readAuth tolerates a corrupt file instead of throwing", async () => {
     await writeAuth("datadog", { codeVerifier: "v" });
-    const files = (await Bun.$`ls ${oauthDir()}`.text()).trim();
-    await Bun.write(join(oauthDir(), files), "{ not json");
+    const files = ((await readdir(oauthDir())).join("\n")).trim();
+    await writeFile(join(oauthDir(), files), "{ not json");
     expect(await readAuth("datadog")).toEqual({});
   });
 });
@@ -120,7 +120,7 @@ describe("autorouter login", () => {
   test("rejects an unknown server by name, listing the real ones", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { real: { url: "https://example.com/mcp" } } }),
     );
@@ -139,7 +139,7 @@ describe("autorouter login", () => {
   test("refuses stdio servers, where OAuth does not apply", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { local: { command: "echo", args: ["hi"] } } }),
     );
@@ -158,7 +158,7 @@ describe("autorouter login", () => {
   test("does not clobber an existing grant without --force", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { remote: { url: "https://example.com/mcp" } } }),
     );
@@ -184,7 +184,7 @@ describe("autorouter login", () => {
     // changes what the router can reach and a reindex is not free.
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({
         import: [],
@@ -256,7 +256,7 @@ describe("oauth: state, discovery and pre-registered clients", () => {
       clientInformation: { client_id: "cid" } as any,
     });
     await new FileTokenStore("datadog", 33418, () => {}).invalidateCredentials("tokens");
-    const file = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const file = ((await readdir(oauthDir())).join("\n")).trim();
     expect((await stat(join(oauthDir(), file))).mode & 0o777).toBe(0o600);
   });
 

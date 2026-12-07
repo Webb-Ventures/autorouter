@@ -486,11 +486,14 @@ async function cmdInit(flags: Flags): Promise<number> {
     console.error("Specify --target claude|codex|cursor|vscode");
     return 1;
   }
-  // Prefer the bundled entrypoint so the registered command works without Bun.
+  // Register this same program. The published build is one JavaScript file, which any
+  // Node runs as it is. A source checkout is TypeScript, so it is registered with the
+  // flags this process was started with (tsx's loader, say), which are what make
+  // the runtime able to read it.
   const entry = process.argv[1] ?? "";
-  const isBunSource = entry.endsWith(".ts");
-  const command = isBunSource ? "bun" : process.execPath;
-  const args = isBunSource ? [entry, "serve"] : [entry, "serve"];
+  const fromSource = entry.endsWith(".ts");
+  const command = process.execPath;
+  const args = [...(fromSource ? process.execArgv : []), entry, "serve"];
 
   const notes = await runInit({ harness, command, args, yes: flags.yes });
   for (const note of notes) console.log(note);

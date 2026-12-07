@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { tokenize } from "../src/index/tokenize.ts";
 import { Bm25Index } from "../src/index/bm25.ts";
 import { parseFrontmatter, keywordsFrom } from "../src/catalog/frontmatter.ts";

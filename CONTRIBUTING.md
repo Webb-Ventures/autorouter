@@ -6,32 +6,46 @@ all welcome.
 ## Setup
 
 ```sh
-bun install
-bun test
-bun run typecheck
-bun run src/cli.ts doctor      # what your machine's catalog actually looks like
+pnpm install
+pnpm test
+pnpm run typecheck
+pnpm run doctor                # what your machine's catalog actually looks like
 ```
 
-The project runs on [Bun](https://bun.sh). The published build targets Node so
-that `npx autorouter-mcp` works for people who do not have Bun installed — if you
-touch the build, check both:
+You need Node 22 or later and [pnpm](https://pnpm.io). Tests run on Vitest, the source
+runs through tsx, and `scripts/build.mjs` bundles it with esbuild into the one file that
+is published. That file has to run on Node 18 with nothing else installed, so that
+`npx autorouter-mcp` works everywhere — if you touch the build, check it, and run the
+tests that launch the real router against it:
 
 ```sh
-bun run build
+pnpm run build
 node dist/cli.js --version
+AUTOROUTER_TEST_CLI=dist/cli.js pnpm exec vitest run test/serve.test.ts test/roots.test.ts
 ```
 
+The repo is a pnpm workspace. `site/` (the landing page) and `infra/pulumi` are private
+packages in it with their own dependencies; `pnpm -r test` runs their tests.
+
 **Nothing under `src/` may use a Bun global.** `Bun.spawn`, `Bun.which`,
-`Bun.file` and friends compile fine and test green under Bun, then throw
-`Bun is not defined` for exactly the users who need the Node build. Use
+`Bun.file` and friends work for anyone running the source under Bun, then throw
+`Bun is not defined` on Node, which is what everyone else runs. Use
 `src/util/fs.ts` and `src/util/proc.ts` instead, and add to them rather than
-reaching for the Bun API. A test in `test/proc.test.ts` enforces this.
+reaching for a runtime's own API. A test in `test/proc.test.ts` enforces this.
+
+## Branches
+
+Open pull requests against `staging`. A merge there publishes a pre-release build to npm
+(`autorouter-mcp@dev`), so a change can be tried before it is released. `staging` is merged
+into `main` by pull request; that merge deploys [autorouter.dev](https://autorouter.dev) when
+the site or its infrastructure changed, after a reviewer approves. Releases are cut from
+`main` on a `release/vX.Y.Z` branch. [RELEASING.md](RELEASING.md) has the details.
 
 ## Before opening a PR
 
 ```sh
-bun test
-bun run typecheck
+pnpm test
+pnpm run typecheck
 ```
 
 CI runs both on Ubuntu and macOS, plus `npm pack --dry-run` and a metadata check

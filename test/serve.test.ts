@@ -1,13 +1,13 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { tokensOf } from "../src/util/compact.ts";
+import { FIXTURE, SERVE, fake } from "./support.ts";
 
-const CLI = join(import.meta.dir, "..", "src", "cli.ts");
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
 
 /**
  * These spawn the real binary over a real stdio pipe. An in-process test cannot
@@ -29,14 +29,13 @@ async function connect(
       import: [],
       skillPaths: [],
       selector: { mode: "off" },
-      servers: { fake: { command: "bun", args: [FIXTURE] } },
+      servers: { fake: fake() },
       ...overrides,
     }),
   );
   const client = new Client({ name: clientName, version: clientVersion }, { capabilities: {} });
   const transport = new StdioClientTransport({
-    command: "bun",
-    args: ["run", CLI, "serve"],
+    ...SERVE,
     env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
     stderr: "ignore",
   });
@@ -55,14 +54,13 @@ async function connectWithConfig(clientName: string, clientVersion: string) {
       skillPaths: [],
       selector: { mode: "off" },
       allowAddServer: true,
-      servers: { fake: { command: "bun", args: [FIXTURE] } },
+      servers: { fake: fake() },
     }),
   );
   const client = new Client({ name: clientName, version: clientVersion }, { capabilities: {} });
   await client.connect(
     new StdioClientTransport({
-      command: "bun",
-      args: ["run", CLI, "serve"],
+      ...SERVE,
       env: { ...process.env, AUTOROUTER_CONFIG: configPath, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
       stderr: "ignore",
     }),
@@ -417,15 +415,14 @@ describe("slash commands via MCP prompts", () => {
         import: [],
         skillPaths: [join(dir, "skills")],
         selector: { mode: "off" },
-        servers: { fake: { command: "bun", args: [FIXTURE] } },
+        servers: { fake: fake() },
         ...overrides,
       }),
     );
     const client = new Client({ name: "claude-code", version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        command: "bun",
-        args: ["run", CLI, "serve"],
+        ...SERVE,
         env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -506,7 +503,7 @@ describe("adding a server from inside a session", () => {
     try {
       const res: any = await client.callTool({
         name: "add_server",
-        arguments: { name: "second", command: "bun", args: [FIXTURE] },
+        arguments: { name: "second", ...fake() },
       });
       const text = res.content[0].text as string;
       expect(text).toContain("Confirmation required");
@@ -526,12 +523,12 @@ describe("adding a server from inside a session", () => {
     try {
       const res: any = await client.callTool({
         name: "add_server",
-        arguments: { name: "second", command: "bun", args: [FIXTURE, "--second"], confirm: true },
+        arguments: { name: "second", ...fake("--second"), confirm: true },
       });
       expect(res.isError).toBeFalsy();
 
       const written = JSON.parse(await readFile(configPath, "utf8"));
-      expect(written.servers.second).toEqual({ command: "bun", args: [FIXTURE, "--second"] });
+      expect(written.servers.second).toEqual(fake("--second"));
 
       const found: any = await client.callTool({
         name: "find_capabilities",
@@ -575,8 +572,7 @@ describe("auto-adopt inside a running server", () => {
     const client = new Client({ name: "claude-code", version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        command: "bun",
-        args: ["run", CLI, "serve"],
+        ...SERVE,
         env: { ...process.env, AUTOROUTER_CONFIG: configPath, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -586,7 +582,7 @@ describe("auto-adopt inside a running server", () => {
       // What `claude mcp add` does, with nothing else involved.
       await writeFile(
         claudeConfig,
-        JSON.stringify({ mcpServers: { late: { command: "bun", args: [FIXTURE] } } }),
+        JSON.stringify({ mcpServers: { late: fake() } }),
       );
 
       // Two searches: the first observes the config change and triggers the
@@ -601,7 +597,7 @@ describe("auto-adopt inside a running server", () => {
       const harness = JSON.parse(await readFile(claudeConfig, "utf8"));
       expect(harness.mcpServers).toEqual({});
       const router = JSON.parse(await readFile(configPath, "utf8"));
-      expect(router.servers.late).toEqual({ command: "bun", args: [FIXTURE] });
+      expect(router.servers.late).toEqual(fake());
     } finally {
       await client.close();
       await rm(dir, { recursive: true, force: true });
@@ -620,15 +616,14 @@ describe("large results", () => {
         import: [],
         skillPaths: [],
         selector: { mode: "off" },
-        servers: { fake: { command: "bun", args: [FIXTURE] } },
+        servers: { fake: fake() },
         ...overrides,
       }),
     );
     const client = new Client({ name: clientName, version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        command: "bun",
-        args: ["run", CLI, "serve"],
+        ...SERVE,
         env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -656,7 +651,7 @@ describe("large results", () => {
 
       // The session's results go when the client hangs up.
       await client.close();
-      await Bun.sleep(500);
+      await sleep(500);
       await expect(stat(path)).rejects.toThrow();
     } finally {
       await done();

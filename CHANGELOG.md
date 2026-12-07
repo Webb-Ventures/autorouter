@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The published `dist/cli.js` is bundled with esbuild instead of Bun. The source,
+  the dependencies and their versions are the same; only the bundler differs.
+- A source checkout is now installed and built with pnpm
+  (`pnpm install && pnpm run build`), and `autorouter update` says so. Registering
+  the router from a checkout (`init`) writes the runtime and flags it was started
+  with, rather than assuming Bun.
+
 ### Fixed
 
 - Hidden skills are invocable by Claude again. Adopt hid them as
@@ -20,6 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Pre-release builds on npm. Every change merged to the `staging` branch is published as
+  `autorouter-mcp@dev` (`npx autorouter-mcp@dev`), versioned `X.Y.Z-dev.N`. `latest` is
+  untouched and `autorouter update` never moves an install onto one.
 - `autorouter audit`: the real context bill, read from Claude Code's
   transcripts. It uses the usage figures recorded for each call to report:
   - average context per call, input processed and cache share

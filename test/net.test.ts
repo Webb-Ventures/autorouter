@@ -1,4 +1,4 @@
-import { test, expect, afterEach } from "bun:test";
+import { test, expect, afterEach } from "vitest";
 import net from "node:net";
 import { describeNetworkError, tuneConnectionRacing } from "../src/util/net.ts";
 

@@ -1,8 +1,14 @@
+# Two things, in one file because npm's trusted publisher names a single workflow file:
+# - a push to release/vX.Y.Z publishes that version to npm and the MCP registry, tags it and
+#   cuts a GitHub release (prepare, publish, tag, release);
+# - a push to staging that changes the package publishes a pre-release build to npm under
+#   the "dev" tag, and nothing else (changes, prerelease).
+# RELEASING.md describes both.
 name: Publish
 
 on:
   push:
-    branches: ["release/v*"]
+    branches: ["release/v*", staging]
   workflow_dispatch:
     inputs:
       tag:
@@ -20,6 +26,9 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release metadata
+    # Not for staging's pushes: those are pre-releases (below). The jobs after this one need
+    # it, so they are skipped with it.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/staging'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -61,12 +70,8 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "branch=release/$TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Synchronize version metadata
-        run: bun .github/scripts/set-release-version.mjs "${{ steps.release.outputs.tag }}"
+        run: node .github/scripts/set-release-version.mjs "${{ steps.release.outputs.tag }}"
 
       - name: Commit version metadata
         id: metadata
@@ -108,10 +113,6 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - uses: actions/setup-node@v5
         with:
           # Trusted publishing needs Node >= 22.14.0.
@@ -133,7 +134,13 @@ jobs:
             exit 1
           fi
 
-      - run: bun install --frozen-lockfile
+      # pnpm installs the CLI's dependencies alone: the site and the infrastructure are
+      # separate workspace packages and take no part in a release.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
       # A tag is immutable and npm versions cannot be reused, so everything that
       # can fail is made to fail before anything is published.
@@ -141,13 +148,19 @@ jobs:
         run: node .github/scripts/check-release-metadata.mjs "${{ needs.prepare.outputs.tag }}"
 
       - name: Typecheck
-        run: bun run typecheck
+        run: pnpm run typecheck
 
       - name: Test
-        run: bun test
+        run: pnpm test
 
       - name: Build
-        run: bun run build
+        run: pnpm run build
+
+      # The file about to be published, through the tests that launch the real router.
+      - name: Test the built CLI
+        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
+        env:
+          AUTOROUTER_TEST_CLI: dist/cli.js
 
       - name: Smoke-test the Node build
         run: node dist/cli.js --version
@@ -259,3 +272,128 @@ jobs:
               --generate-notes \
               --verify-tag
           fi
+
+  ### Pre-releases from staging
+
+  changes:
+    name: Did the package change?
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    outputs:
+      package: ${{ steps.diff.outputs.package }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Everything the tarball is built from. A push that touches none of it (the site, the
+      # infrastructure, docs elsewhere) publishes nothing. A push whose previous commit can't
+      # be found (the branch was just made, or force-pushed) counts as a change.
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          package=true
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+            git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
+              src scripts package.json pnpm-lock.yaml server.json tsconfig.json README.md LICENSE \
+              .github/workflows/publish.yml .github/scripts; then
+            package=false
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+          if [ "$package" = true ]; then
+            echo "The package changed since ${BEFORE::7}: publishing a pre-release." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Nothing the package is built from changed since ${BEFORE::7}: no pre-release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  prerelease:
+    name: Pre-release to npm (dev)
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      # npm trusted publishing, as the publish job. No environment: the trusted publisher on
+      # npmjs.com is registered without one.
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          # Trusted publishing needs Node >= 22.14.0.
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      # As in the publish job: setup-node's npm is often older than 11.5.1.
+      - name: Ensure npm supports trusted publishing
+        run: |
+          npm install -g npm@latest
+          VERSION=$(npm --version)
+          echo "npm $VERSION"
+          MIN=11.5.1
+          if [ "$(printf '%s\n%s\n' "$MIN" "$VERSION" | sort -V | head -1)" != "$MIN" ]; then
+            echo "::error::npm $VERSION is older than $MIN; trusted publishing will fail with a misleading ENEEDAUTH/E404"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - run: pnpm install --frozen-lockfile --filter autorouter-mcp
+
+      # <next version>-dev.<run number>: after the newest release on npm, before the next one,
+      # and each build after the last. Written into the working tree only; nothing is committed.
+      - name: Set the pre-release version
+        id: version
+        run: |
+          NAME=$(node -p "require('./package.json').name")
+          LATEST=$(npm view "$NAME" version)
+          VERSION=$(node .github/scripts/prerelease-version.mjs --latest "$LATEST" --build "$GITHUB_RUN_NUMBER")
+          node .github/scripts/set-release-version.mjs "$VERSION"
+          node .github/scripts/check-release-metadata.mjs "v$VERSION"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Test the built CLI
+        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
+        env:
+          AUTOROUTER_TEST_CLI: dist/cli.js
+
+      - name: Smoke-test the Node build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          REPORTED=$(node dist/cli.js --version)
+          echo "$REPORTED"
+          [[ "$REPORTED" == *"$VERSION" ]] || { echo "::error::the build reports '$REPORTED', not $VERSION"; exit 1; }
+
+      # Under the "dev" tag, never "latest": `npm install autorouter-mcp` keeps giving the last
+      # release. Not sent to the MCP registry, not tagged in git, no GitHub release.
+      - name: Publish to npm as a pre-release
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "$NAME@$VERSION is already on npm (this run was run again); skipping publish"
+          else
+            npm publish --tag dev
+          fi
+          {
+            echo "### Published \`$NAME@$VERSION\`"
+            echo
+            echo "From staging at ${GITHUB_SHA::7}. Try it with \`npx $NAME@dev\` or \`npm install -g $NAME@dev\`."
+          } >> "$GITHUB_STEP_SUMMARY"
