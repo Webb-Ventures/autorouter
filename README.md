@@ -331,6 +331,55 @@ The entry is saved before the connection is checked, because the usual reason a
 new server does not answer is that it has no OAuth grant yet — and
 `autorouter login <name>` needs the entry to exist before it can authorize it.
 
+### A local HTTP server the router starts for you
+
+Some servers are meant to run as one long-lived HTTP process on a fixed port —
+[Workspace MCP](https://workspacemcp.com/quick-start) is one. Every harness runs
+its own router, so "start it" cannot mean each of them spawning a copy. Give the
+entry a URL _and_ a command, and the router runs it as a shared service:
+
+```sh
+autorouter add workspace --url http://localhost:8000/mcp \
+  --env GOOGLE_OAUTH_CLIENT_ID=… --env GOOGLE_OAUTH_CLIENT_SECRET=… \
+  --env OAUTHLIB_INSECURE_TRANSPORT=1 \
+  -- uvx workspace-mcp --transport streamable-http --tool-tier core
+```
+
+which writes this, and you can write it by hand just as well:
+
+```jsonc
+"servers": {
+  "workspace": {
+    "url": "http://localhost:8000/mcp",
+    "start": {
+      "command": "uvx",
+      "args": ["workspace-mcp", "--transport", "streamable-http", "--tool-tier", "core"],
+      "env": { "GOOGLE_OAUTH_CLIENT_ID": "…", "GOOGLE_OAUTH_CLIENT_SECRET": "…" },
+      "cwd": "~/somewhere",       // optional
+      "readyTimeoutSec": 60        // optional; how long the port may take to answer
+    }
+  }
+}
+```
+
+- **Started once.** The first router that needs the server launches it detached
+  and waits for the port; every other session — Claude Code, Codex, Cursor, the
+  CLI — finds it answering and connects to the same process. It outlives the
+  session that started it. A server already listening on that port, started by
+  you or a launch agent, is simply used.
+- **Restarted when you edit it.** Change `start` and the next use replaces the
+  running process. `autorouter stop <name>` stops it by hand; `remove` stops it
+  too. A connection that finds the server gone starts it again and retries.
+- **Env.** The command inherits the router's environment plus `env`. A value
+  written as `${NAME}` is read from the router's environment at launch instead
+  of being stored — but a harness opened from the Dock has no shell variables,
+  so a literal value is what works everywhere.
+- **When it fails**, the error carries the tail of the server's output; the full
+  log is `~/.autorouter/managed/<host>-<port>.log`.
+- **Router config only.** `start` is ignored in harness configs and in a repo's
+  `.mcp.json`, and dropped on adoption: an http entry there is trusted because
+  it runs nothing, and this must not become a way around that.
+
 **You can also just use the harness.** `claude mcp add foo …` still works: a
 running router notices the harness config changed, moves the entry into its own
 config with the usual backup, and tells you on the next search. So there is no
@@ -353,7 +402,11 @@ registered; it takes a second call with `confirm: true` to write anything.
 ```jsonc
 {
   "import": ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
-  "servers": { "custom": { "command": "…", "args": [] } },
+  "servers": {
+    "custom": { "command": "…", "args": [] },
+    // a local http server the router starts once and every session shares
+    "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
+  },
   "skillPaths": ["~/.claude/skills", ".claude/skills"],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
@@ -556,6 +609,8 @@ autorouter reindex
 
 autorouter add linear --url https://mcp.linear.app/mcp
 autorouter add foo -- npx -y foo-mcp
+autorouter add ws --url http://localhost:8000/mcp --env K=V -- uvx workspace-mcp --transport streamable-http
+autorouter stop ws                                  # stop a server the router started
 autorouter remove linear
 
 autorouter adopt --target claude --dry-run          # preview, change nothing

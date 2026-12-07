@@ -243,6 +243,12 @@ export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
         existing.transport === "stdio" && entry.transport === "stdio"
           ? (existing.login ?? entry.login)
           : undefined;
+      // And a `start` block, for the same reason: a harness cannot carry one,
+      // so the same URL listed there too is still the server the router runs.
+      const start =
+        existing.transport === "http" && entry.transport === "http"
+          ? (existing.start ?? entry.start)
+          : undefined;
       // Prefer the shorter, more canonical name; record both origins. Not when
       // another server already holds that name, or two entries end up sharing it.
       if (entry.name.length < existing.name.length && !usedNames.has(entry.name)) {
@@ -251,12 +257,14 @@ export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
           ...entry,
           ...(oauth ? { oauth } : {}),
           ...(login ? { login } : {}),
+          ...(start ? { start } : {}),
           origin: `${existing.origin}+${entry.origin}`,
         } as ServerEntry);
         usedNames.add(entry.name);
       } else {
         if (oauth && existing.transport === "http") existing.oauth = oauth;
         if (login && existing.transport === "stdio") existing.login = login;
+        if (start && existing.transport === "http") existing.start = start;
         if (!existing.origin.includes(entry.origin)) existing.origin = `${existing.origin}+${entry.origin}`;
       }
       continue;

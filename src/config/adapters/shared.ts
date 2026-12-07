@@ -1,6 +1,17 @@
+import { createHash } from "node:crypto";
 import { RESERVED_AUTHORIZE_PARAMS } from "../types.ts";
-import type { OAuthSettings, ServerEntry, ServerSpec } from "../types.ts";
+import type { ManagedStart, OAuthSettings, ServerEntry, ServerSpec } from "../types.ts";
 import { absPath } from "../../util/paths.ts";
+
+/** The `start` block of an http entry, as written in the router's config. */
+export type RawStart = {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  readyTimeoutSec?: number;
+  ready_timeout_sec?: number;
+};
 
 /** The shape every harness uses for a stdio/http MCP server entry. */
 export type RawServer = {
@@ -28,6 +39,8 @@ export type RawServer = {
     scopes?: unknown;
     authorizationParams?: unknown;
   };
+  /** Router config only: the local command that serves `url`. */
+  start?: RawStart;
 };
 
 /**
@@ -92,6 +105,11 @@ export function normalizeServer(
       url: expandEnv(raw.url),
       headers: expandHeaders(raw.headers),
       oauth: oauthSettings(raw.oauth),
+      // Only the router's own config may name a command to run. An http entry
+      // in a repo's `.mcp.json` is trusted precisely because it runs nothing
+      // locally (workspace/trust.ts); honouring `start` from an imported file
+      // would turn that into unprompted execution of whatever the repo wrote.
+      start: fromRouterConfig(origin) ? normalizeStart(raw.start) : undefined,
     };
   }
 
@@ -108,6 +126,36 @@ export function normalizeServer(
     startupTimeoutSec: raw.startup_timeout_sec ?? raw.startupTimeoutSec,
     login: loginCommand(raw.login, origin),
   };
+}
+
+/** The origins that mean "written in the router's own config", the only place a command may be named. */
+function fromRouterConfig(origin: string): boolean {
+  return origin === "config" || origin === "config:project";
+}
+
+function normalizeStart(raw: RawStart | undefined): ManagedStart | undefined {
+  if (!raw || typeof raw !== "object" || typeof raw.command !== "string" || !raw.command) return undefined;
+  const args = Array.isArray(raw.args) ? raw.args.map(String) : [];
+  const timeout = Number(raw.readyTimeoutSec ?? raw.ready_timeout_sec);
+  const env = Object.entries(raw.env ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return {
+    command: expandEnv(raw.command),
+    args: args.map(expandEnv),
+    env: expandMap(raw.env),
+    cwd: raw.cwd ? absPath(raw.cwd) : undefined,
+    readyTimeoutSec: Number.isFinite(timeout) && timeout > 0 ? timeout : undefined,
+    key: createHash("sha256")
+      .update(JSON.stringify([raw.command, args, env, raw.cwd ?? null]))
+      .digest("hex")
+      .slice(0, 16),
+  };
+}
+
+/** The stdio-shaped view of a managed entry's launcher, for checks written against commands. */
+export function launcherOf(entry: ServerEntry): ServerEntry | null {
+  if (entry.transport !== "http" || !entry.start) return null;
+  const { command, args, env, cwd } = entry.start;
+  return { name: entry.name, origin: entry.origin, transport: "stdio", command, args, env, cwd };
 }
 
 /**
@@ -169,7 +217,7 @@ export function oauthSettings(raw: RawServer["oauth"]): OAuthSettings | undefine
  * repository choose what `autorouter login` executes.
  */
 function loginCommand(raw: unknown, origin: string): string[] | undefined {
-  if (origin !== "config" && origin !== "config:project") return undefined;
+  if (!fromRouterConfig(origin)) return undefined;
   const argv = typeof raw === "string" ? raw.trim().split(/\s+/) : Array.isArray(raw) ? raw.map(String) : [];
   const expanded = argv.filter(Boolean).map(expandEnv);
   return expanded.length ? expanded : undefined;

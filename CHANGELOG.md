@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Local HTTP servers the router starts itself. An http entry can carry a
+  `start` block (`command`, `args`, `env`, `cwd`, `readyTimeoutSec`); the first
+  router that needs the server launches it detached and every other session
+  reuses the same process, so a server bound to one port (Workspace MCP) works
+  across Claude Code, Codex, Cursor and the CLI at once. Editing the block
+  restarts it, and a call that finds it gone starts it again.
+  - `autorouter add <name> --url URL [--env K=V]… [--cwd DIR]
+    [--ready-timeout S] -- <command> <args…>` registers one; `--env` is new and
+    also applies to stdio servers.
+  - `autorouter stop <name>` stops it; `remove` does too.
+  - `start` is honoured only in the router's own config — never from a harness
+    config or a repo's `.mcp.json`, and adoption strips it.
 - `oauth.authorizationParams` in an http server entry adds query parameters to
   the authorize request. The parameters the flow owns (`client_id`,
   `redirect_uri`, `state`, `scope`, `resource`, `response_type` and the PKCE

@@ -470,10 +470,12 @@ async function handleAddServer(
 ): Promise<CallToolResult> {
   let target: string;
   let name: string;
+  let runs: boolean;
   try {
     const parsed = parseAddSpec(args);
     name = parsed.name;
     target = describeSpec(parsed.raw);
+    runs = !parsed.raw.url || !!parsed.raw.start;
   } catch (err) {
     return errorResult(err instanceof Error ? err.message : String(err));
   }
@@ -482,7 +484,7 @@ async function handleAddServer(
     return textResult(
       [
         `Confirmation required before registering "${name}".`,
-        `This machine will ${args.url || target.startsWith("http") ? "connect to" : "execute"}: ${target}`,
+        `This machine will ${runs ? "execute" : "connect to"}: ${target}`,
         "",
         "Show the user that line. If it is what they asked for, call add_server again with confirm: true.",
       ].join("\n"),

@@ -2,12 +2,28 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { ServerEntry } from "../config/types.ts";
 import { connect, withTimeout } from "../catalog/providers/mcp.ts";
 import { authHint } from "../config/oauth.ts";
+import { isManaged } from "../util/managed.ts";
 
 /**
  * Replaces an error with its actionable form, keeping the original when
  * authHint() had nothing to add — an unrelated failure should not be reworded
  * into something that looks like an auth problem.
  */
+/**
+ * True when a request failed because the server behind it is gone or was
+ * replaced: the port refuses, or it answers but no longer knows our session.
+ * Either way the request was never run, so sending it again is safe.
+ */
+function lostServer(err: unknown): boolean {
+  let cur: any = err;
+  for (let depth = 0; cur && depth < 8; depth++) {
+    const codes = [cur, ...(Array.isArray(cur.errors) ? cur.errors : [])].map((e: any) => e?.code);
+    if (codes.some((c) => c === "ECONNREFUSED" || c === "ConnectionRefused" || c === 404)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
 function hinted(server: string, err: unknown, entry?: ServerEntry): Error {
   const raw = err instanceof Error ? err.message : String(err);
   const hint = authHint(server, err, entry?.transport === "http" ? entry.oauth : undefined);
@@ -109,6 +125,19 @@ export class ConnectionPool {
     const client = await this.get(serverName);
     try {
       return await run(client);
+    } catch (err) {
+      // A managed server outlives no reboot, and another router restarts it
+      // when its `start` block changes. The pooled client is then pointing at
+      // nothing; reconnecting goes back through connect(), which starts it.
+      if (!isManaged(this.byName.get(serverName)) || !lostServer(err)) {
+        throw hinted(serverName, err, this.byName.get(serverName));
+      }
+    }
+    const stale = this.clients.get(serverName);
+    this.clients.delete(serverName);
+    void stale?.then((c) => c.close()).catch(() => {});
+    try {
+      return await run(await this.get(serverName));
     } catch (err) {
       throw hinted(serverName, err, this.byName.get(serverName));
     }

@@ -20,6 +20,7 @@ import { absPath, claudeInstall, discoverClaudeInstalls, installLabel, type Clau
 import { existsSync } from "node:fs";
 import { ask } from "./util/ask.ts";
 import { which } from "./util/proc.ts";
+import { isManaged, stopManaged } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
 
@@ -54,6 +55,13 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter add <name> --url URL      Register a server with the router directly
   autorouter add <name> -- <cmd> ...   Same, for a stdio server
   autorouter add --json '<snippet>'    Same, from a pasted mcpServers block
+  autorouter add <name> --url URL -- <cmd> ...
+                                       A local http server the router starts
+                                       itself: launched once, on first use, and
+                                       shared by every session. --env K=V
+                                       (repeatable), --cwd DIR, --ready-timeout S
+  autorouter stop <name>               Stop a server the router started; the
+                                       next use starts it again
   autorouter remove <name>             Unregister one
   autorouter init --target <harness>   Register with claude|codex|cursor|vscode
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
@@ -79,6 +87,12 @@ Options
   --url URL      add: an http server
   --command C    add: a stdio server (or put the command after a bare --)
   --json SNIPPET add: a pasted {"mcpServers": {...}} block or a bare entry
+  --env K=V      add: environment for the command; repeat for more. Write
+                 K='\${K}' to read it from the environment at launch instead
+                 of storing the value
+  --cwd DIR      add: working directory for the command
+  --ready-timeout S  add: seconds a started http server may take to answer
+                 (default 60)
   --kind K       restrict to tool|skill|prompt|resource|command|agent
   --server S     restrict to one provider
   --limit N      max results
@@ -143,7 +157,7 @@ async function main(argv: string[]): Promise<number> {
   // ahead of the dispatch rather than inside serve().
   tuneConnectionRacing();
 
-  const { command, positionals, flags, rest } = parseArgs(argv);
+  const { command, positionals, flags, rest, repeated } = parseArgs(argv);
 
   switch (command) {
     case undefined:
@@ -202,7 +216,10 @@ async function main(argv: string[]): Promise<number> {
       return await cmdLogout(positionals[0]);
 
     case "add":
-      return await cmdAdd(positionals[0], flags, rest);
+      return await cmdAdd(positionals[0], flags, rest, repeated.env ?? []);
+
+    case "stop":
+      return await cmdStop(positionals[0]);
 
     case "remove":
     case "rm":
@@ -244,7 +261,47 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-async function cmdAdd(name: string | undefined, flags: Flags, rest: string[]): Promise<number> {
+async function cmdStop(name: string | undefined): Promise<number> {
+  if (!name) {
+    console.error("Usage: autorouter stop <name>");
+    return 1;
+  }
+  const entry = (await resolveConfig()).servers.find((s) => s.name === name);
+  if (!isManaged(entry)) {
+    console.error(
+      entry
+        ? `${name} has no "start" block, so the router does not run it.`
+        : `No server named "${name}".`,
+    );
+    return 1;
+  }
+  const stopped = await stopManaged(entry.url);
+  console.log(
+    stopped
+      ? `Stopped ${name}. The next call to it starts it again.`
+      : `${name} is not running under the router. Anything listening at ${entry.url} was started elsewhere.`,
+  );
+  return 0;
+}
+
+/** `--env K=V`, as many times as given. Split on the first "=": values contain them. */
+function parseEnv(pairs: string[]): Record<string, string> | undefined {
+  if (!pairs.length) return undefined;
+  const env: Record<string, string> = {};
+  for (const pair of pairs) {
+    const [key, value] = splitOnce(pair ?? "", "=");
+    if (!key || value === undefined) throw new Error(`--env takes KEY=VALUE, got "${pair}".`);
+    env[key] = value;
+  }
+  return env;
+}
+
+async function cmdAdd(
+  name: string | undefined,
+  flags: Flags,
+  rest: string[],
+  envPairs: string[],
+): Promise<number> {
   // Passed whole, "npx -y foo" was spawned as a program of that name.
   const fromFlag = flags.command ? splitCommand(flags.command) : null;
   try {
@@ -256,6 +313,9 @@ async function cmdAdd(name: string | undefined, flags: Flags, rest: string[]): P
       command: fromFlag ? fromFlag[0] : rest[0],
       args: fromFlag ? fromFlag.slice(1) : rest.slice(1),
       json: flags.json as string | undefined,
+      env: parseEnv(envPairs),
+      cwd: flags.cwd as string | undefined,
+      readyTimeoutSec: num(flags["ready-timeout"]),
     }, process.cwd(), {
       // stderr, so stdout carries only the result line.
       onProgress: (line) => console.error(line),
@@ -793,9 +853,12 @@ function parseArgs(argv: string[]): {
   positionals: string[];
   flags: Flags;
   rest: string[];
+  /** Every value given for a flag, in order — `flags` keeps only the last. */
+  repeated: Record<string, string[]>;
 } {
   const positionals: string[] = [];
   const flags: Flags = {};
+  const repeated: Record<string, string[]> = {};
   let command: string | undefined;
   let rest: string[] = [];
 
@@ -835,13 +898,14 @@ function parseArgs(argv: string[]): {
         const value = inline !== undefined ? inline : argv[++i];
         // --config-dir may be repeated; every occurrence counts.
         flags[name] = name === "config-dir" && flags[name] && value ? `${flags[name]},${value}` : value;
+        if (value !== undefined) (repeated[name] ??= []).push(value);
       }
       continue;
     }
     if (!command) command = arg;
     else positionals.push(arg);
   }
-  return { command, positionals, flags, rest };
+  return { command, positionals, flags, rest, repeated };
 }
 
 /**
