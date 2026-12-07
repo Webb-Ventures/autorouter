@@ -107,7 +107,9 @@ export async function runAdopt(opts: {
       }
       site.moved.push(name);
       // First writer wins: the same server registered twice is one server.
-      target[name] ??= spec;
+      // `start` is dropped on the way: it means "run this command" only in the
+      // router's own config, and a harness file must not be able to plant one.
+      target[name] ??= stripStart(spec);
       delete entries[name];
     }
   };
@@ -407,4 +409,10 @@ function serversBehind(patterns: string[]): string[] {
     if (m?.[1]) out.push(m[1]);
   }
   return out;
+}
+
+function stripStart(spec: any): any {
+  if (!spec || typeof spec !== "object" || !("start" in spec)) return spec;
+  const { start: _dropped, ...rest } = spec;
+  return rest;
 }

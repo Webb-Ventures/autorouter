@@ -9,6 +9,7 @@ import type { Capability } from "../types.ts";
 import { estimateTokens } from "../types.ts";
 import { regularAppFor } from "../../util/macApp.ts";
 import { serializeRefresh } from "../../config/refresh.ts";
+import { ensureManaged, isManaged } from "../../util/managed.ts";
 
 const CLIENT_INFO = { name: "autorouter", version: "0.1.0" };
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -36,6 +37,10 @@ export async function connect(
       );
     }
   }
+
+  // An http entry the router launches itself: have it answering first. Here for
+  // the same reason as the check above — one place every caller goes through.
+  if (isManaged(entry)) await ensureManaged(entry);
 
   const client = new Client(CLIENT_INFO, { capabilities: {} });
   const transport =

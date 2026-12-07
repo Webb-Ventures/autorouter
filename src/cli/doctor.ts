@@ -7,6 +7,7 @@ import { createProvider } from "../index/embeddings.ts";
 import { runAdopt } from "./adopt.ts";
 import type { Harness } from "./init.ts";
 import { hasAuth } from "../config/oauth.ts";
+import { isManaged } from "../util/managed.ts";
 import { promptList } from "../server/prompts.ts";
 import { tokensOf } from "../util/compact.ts";
 import { recentHookRuns } from "../util/transcripts.ts";
@@ -89,8 +90,11 @@ export async function runDoctor(cwd: string): Promise<string> {
   resolved.servers.forEach((s, i) => {
     const target = s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`.trim();
     const auth = authorized[i] ? " (authorized)" : "";
+    // The catalog build below starts it if it is down, so "is it up right now"
+    // would be stale by the next line; what it runs is the durable fact.
+    const managed = isManaged(s) ? ` ← starts: ${truncate(`${s.start.command} ${s.start.args.join(" ")}`, 50)}` : "";
     lines.push(
-      `  ${s.name.padEnd(20)} ${s.transport.padEnd(6)} [${s.origin}] ${truncate(target, 70)}${auth}`,
+      `  ${s.name.padEnd(20)} ${s.transport.padEnd(6)} [${s.origin}] ${truncate(target, 70)}${auth}${managed}`,
     );
   });
   lines.push("");
