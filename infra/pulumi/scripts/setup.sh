@@ -20,9 +20,6 @@ die() { printf '  ✗ %s\n' "$*" >&2; exit 1; }
 for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ZONE_ID; do
   [ -n "${!name:-}" ] || die "set $name in $env_file"
 done
-if [ "$PULUMI_STACK" = dev ]; then
-  [ -n "${DEV_ACCESS_EMAILS:-}" ] || die "set DEV_ACCESS_EMAILS in $env_file: who may sign in to dev.autorouter.dev"
-fi
 for tool in pulumi pnpm node curl jq; do
   command -v "$tool" >/dev/null || die "$tool isn't installed"
 done
@@ -37,11 +34,15 @@ if [ "$status" != active ]; then
 fi
 [ "$status" = active ] || die "CLOUDFLARE_API_TOKEN isn't an active Cloudflare API token"
 if [ "$PULUMI_STACK" = dev ]; then
-  # The dev stack makes an Access application, two policies and a service token.
-  curl -fs "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps?per_page=1" \
-    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" >/dev/null ||
+  # The dev stack makes an Access application, a policy and a service token, and attaches the
+  # policy that says who may sign in: mergepond's (src/names.ts), in the same account.
+  people="Mergepond staging admins (Pulumi)"
+  found=$(curl -fs "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/policies?per_page=100" \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" |
+    jq --arg name "$people" '[.result[] | select(.name == $name and .decision == "allow")] | length') ||
     die "CLOUDFLARE_API_TOKEN can't read Access. Turn on Zero Trust for the account, and give the token Account: Access: Apps and Policies Edit, Access: Service Tokens Edit"
-  ok "the token can reach Access"
+  [ "$found" = 1 ] || die "no Access policy named \"$people\" in this account: mergepond's staging stack makes it"
+  ok "the token can reach Access, and \"$people\" is there"
 fi
 pulumi login >/dev/null || die "couldn't open ${PULUMI_BACKEND_URL%%\?*}: does the bucket exist, and can the key read and write it?"
 ok "state: ${PULUMI_BACKEND_URL%%\?*}"
@@ -55,9 +56,6 @@ ok "selected $PULUMI_STACK"
 # Both ids are stored encrypted: this repository is public and the stack file is committed.
 pulumi config set --secret autorouter:cloudflareAccountId -- "$CLOUDFLARE_ACCOUNT_ID" >/dev/null
 pulumi config set --secret autorouter:cloudflareZoneId -- "$CLOUDFLARE_ZONE_ID" >/dev/null
-if [ "$PULUMI_STACK" = dev ]; then
-  pulumi config set --secret autorouter:accessEmails -- "$DEV_ACCESS_EMAILS" >/dev/null
-fi
 ok "config set (Pulumi.$PULUMI_STACK.yaml: commit it; its values are encrypted)"
 
 step "Preview"

@@ -26,15 +26,17 @@ export function namesFor(stage: Stage) {
   };
 
   /**
-   * Dev only: Cloudflare Access on every dev hostname. People sign in as one of the allowed
-   * addresses; CI's checks show a service token. Production is public and has none.
+   * Dev only: Cloudflare Access on every dev hostname. People sign in as one of mergepond's
+   * staging admins; CI's checks show a service token. Production is public and has none.
    */
   const GATE = prod
     ? null
     : {
         app: `autorouter ${stage} (Pulumi)`,
         hostnames: [...WEB.hostnames],
-        peoplePolicy: `autorouter ${stage} people (Pulumi)`,
+        // Not ours: mergepond's staging stack makes this policy (the same Cloudflare account)
+        // and decides who is in it. The gate looks it up by this name and attaches it.
+        peoplePolicy: "Mergepond staging admins (Pulumi)",
         machinesPolicy: `autorouter ${stage} machines (Pulumi)`,
         ciToken: `autorouter ${stage} CI checks (Pulumi)`,
       };

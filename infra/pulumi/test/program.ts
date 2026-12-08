@@ -24,8 +24,17 @@ interface RegisterRequest {
   getDependenciesList(): string[];
 }
 
-/** Loads the program for `stack` with `config` (keys without the `autorouter:` prefix), all secret. */
-export async function loadProgram(stack: string, config: Record<string, string>): Promise<Program> {
+const LIST_POLICIES = "cloudflare:index/getZeroTrustAccessPolicies:getZeroTrustAccessPolicies";
+
+/**
+ * Loads the program for `stack` with `config` (keys without the `autorouter:` prefix), all
+ * secret. `policies` is what the account's Access policies list answers.
+ */
+export async function loadProgram(
+  stack: string,
+  config: Record<string, string>,
+  policies: { id: string; name: string; decision: string }[] = [],
+): Promise<Program> {
   const inputs = new Map<string, Record<string, any>>();
   const registered: Registered[] = [];
   const keys = Object.keys(config).map((k) => `autorouter:${k}`);
@@ -40,7 +49,7 @@ export async function loadProgram(stack: string, config: Record<string, string>)
         }
         return { id: `${args.name}-id`, state: { ...args.inputs, ...extra } };
       },
-      call: (args) => args.inputs,
+      call: (args) => (args.token === LIST_POLICIES ? { ...args.inputs, results: policies } : args.inputs),
     },
     "autorouter",
     stack,

@@ -30,8 +30,8 @@ wrangler.
 The state lives in its own R2 bucket, `autorouter-pulumi-state`, apart from every other
 project's (`scripts/env.sh` sets `PULUMI_BACKEND_URL`). Both stacks keep theirs there. A
 stack's config is encrypted with `PULUMI_CONFIG_PASSPHRASE`, so `Pulumi.production.yaml` and
-`Pulumi.dev.yaml` are committed. The account and zone ids, and the addresses allowed into dev,
-are stored as secrets too, because this repository is public.
+`Pulumi.dev.yaml` are committed. The account and zone ids are stored as secrets too, because
+this repository is public.
 
 ## First time
 
@@ -127,21 +127,18 @@ gh api --method POST repos/Webb-Ventures/autorouter/environments/production/depl
 ## The dev site
 
 `dev.autorouter.dev` is the same page, built from the `staging` branch, on its own Worker.
-Cloudflare Access sits in front of the hostname: the addresses in `DEV_ACCESS_EMAILS` sign in
-through Access, and nobody else reaches the Worker. The stack makes the
+Cloudflare Access sits in front of the hostname: mergepond's staging admins sign in through
+Access, and nobody else reaches the Worker. The stack makes the
 Access application before the hostname, so the hostname never answers without it. The dev
 Worker has no `workers.dev` or preview address, which would be a way around Access, and it
 asks not to be indexed (`X-Robots-Tag`, and a `robots.txt` that disallows everything).
 
 Set it up once:
 
-1. Turn on Zero Trust for the Cloudflare account (the dashboard's Zero Trust page; the free
-   plan is enough) and pick a team name. People sign in with the account's login methods
-   (Zero Trust → Settings → Authentication); One-time PIN needs no identity provider.
-2. Give `CLOUDFLARE_API_TOKEN` two more account permissions: Access: Apps and Policies Edit,
-   and Access: Service Tokens Edit.
-3. In `.env`, set `DEV_ACCESS_EMAILS` to the addresses that may sign in, comma-separated.
-4. Set up the stack and preview it:
+1. Give `CLOUDFLARE_API_TOKEN` two more account permissions: Access: Apps and Policies Edit,
+   and Access: Service Tokens Edit. (Zero Trust is already on in this account: mergepond's
+   staging site uses it, and people sign in here the same way they do there.)
+2. Set up the stack and preview it. It stops if it can't find mergepond's policy:
 
    ```bash
    PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh
@@ -150,7 +147,7 @@ Set it up once:
    Commit the `Pulumi.dev.yaml` it writes. Until it is committed the dev workflow deploys
    nothing and says so.
 
-5. Give the `dev` environment the same values:
+3. Give the `dev` environment the same values:
 
    ```bash
    gh secret set --env dev --env-file infra/pulumi/.env
@@ -169,9 +166,17 @@ The CI token is made by the stack and read from its outputs (`ciAccessClientId`,
 `ciAccessClientSecret`), so it is never stored in GitHub. It lasts a year
 (`ciAccessTokenExpiresAt`); refresh it in Zero Trust → Access → Service auth before then.
 
-To change who may sign in, edit `DEV_ACCESS_EMAILS`, run step 4 again and commit the stack
-file. `test/stacks.test.ts` fails if production gains an Access resource, if dev's hostname
-stops depending on its gate, or if the application gets a policy other than those two.
+Who may sign in is not this stack's to say. The application attaches the reusable Access
+policy "Mergepond staging admins (Pulumi)", which mergepond's staging stack makes in the same
+Cloudflare account: add or remove a person there and it holds for both sites at once. This
+stack looks the policy up by name on every preview and apply (`src/shared-policy.ts`), so it
+follows the policy if mergepond replaces it, and the deploy fails, leaving the site as it was,
+if the policy is renamed, removed, or no longer an "allow" policy. To give this site its own
+list instead, make a policy here and attach that. The CI token has its own policy: mergepond's
+machines policy would let mergepond's tokens in.
+
+`test/stacks.test.ts` fails if production gains an Access resource, if dev's hostname stops
+depending on its gate, or if the application gets a policy other than those two.
 
 The `dev` environment has no reviewers, and pull requests into `staging` from this
 repository's branches run with its secrets. It holds the same token and state key as

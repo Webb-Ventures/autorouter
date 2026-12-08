@@ -1,14 +1,22 @@
 // What each stack registers, under Pulumi's mocks. Production is the public site and nothing
 // else. Dev is the same site on its own Worker and hostname, with Cloudflare Access made first.
-import * as pulumi from "@pulumi/pulumi";
+import { readFile } from "node:fs/promises";
 import { beforeAll, expect, test } from "vitest";
-import { parseEmails } from "../src/emails.ts";
 import { DEV, PRODUCTION, stageOf } from "../src/names.ts";
+import { sharedPolicyId } from "../src/shared-policy.ts";
 import { loadProgram, type Program } from "./program.ts";
 
 const ACCESS = /zeroTrustAccess/i;
 const DOMAIN_TYPE = "cloudflare:index/workersCustomDomain:WorkersCustomDomain";
 const base = { cloudflareAccountId: "account", cloudflareZoneId: "zone" };
+
+/** The account's Access policies, as mergepond's stacks leave them. */
+const account = [
+  { id: "mp-admins", name: "Mergepond admins (Pulumi)", decision: "allow" },
+  { id: "mp-staging-admins", name: "Mergepond staging admins (Pulumi)", decision: "allow" },
+  { id: "mp-staging-machines", name: "Mergepond staging machines (Pulumi)", decision: "non_identity" },
+  { id: "mp-staging-bypass", name: "Mergepond staging Stripe webhook bypass (Pulumi)", decision: "bypass" },
+];
 
 let production: Program;
 let dev: Program;
@@ -16,7 +24,7 @@ let dev: Program;
 beforeAll(async () => {
   // One at a time: the mocks are global.
   production = await loadProgram("production", base);
-  dev = await loadProgram("dev", { ...base, accessEmails: "a@example.com, b@example.com" });
+  dev = await loadProgram("dev", base, account);
 }, 60_000);
 
 const of = (p: Program, type: string) => p.registered.filter((r) => r.type === type);
@@ -56,24 +64,26 @@ test("Access covers every dev hostname", () => {
   expect(app.inputs.destinations.map((d: { uri: string }) => d.uri)).toEqual(DEV.WEB.hostnames);
 });
 
-test("the allowed people sign in, the CI token gets through, and nobody else does", () => {
-  const people = one(dev, "gate-people-policy");
-  expect(people.inputs.decision).toBe("allow");
-  // The list reaches Cloudflare as a Pulumi secret, so the state doesn't hold it in the clear.
-  expect(Object.keys(people.inputs.includes)).toContain(pulumi.runtime.specialSigKey);
-  expect(people.inputs.includes.value).toEqual([{ email: { email: "a@example.com" } }, { email: { email: "b@example.com" } }]);
+test("mergepond's staging admins sign in, the CI token gets through, and nobody else does", () => {
+  expect(DEV.GATE!.peoplePolicy).toBe("Mergepond staging admins (Pulumi)");
 
   const machines = one(dev, "gate-machines-policy");
   expect(machines.inputs.decision).toBe("non_identity");
   expect(machines.inputs.includes).toEqual([{ serviceToken: { tokenId: "ci-token-id" } }]);
 
-  // Those two policies and no other: no "everyone", no bypass.
+  // Mergepond's people policy and our machines policy, and no other: no "everyone", no bypass.
   expect(one(dev, "gate-access").inputs.policies).toEqual([
-    { id: "gate-people-policy-id", precedence: 1 },
+    { id: "mp-staging-admins", precedence: 1 },
     { id: "gate-machines-policy-id", precedence: 2 },
   ]);
+});
+
+test("the dev stack makes no people policy of its own, and no second way in", () => {
+  // The one policy it makes is for its own CI token. Mergepond's machines policy would let
+  // mergepond's tokens in, and is not attached.
   const policies = dev.registered.filter((r) => r.type.includes("zeroTrustAccessPolicy"));
-  expect(policies.map((p) => p.inputs.decision).sort()).toEqual(["allow", "non_identity"]);
+  expect(policies.map((p) => p.name)).toEqual(["gate-machines-policy"]);
+  expect(dev.registered.filter((r) => r.type.includes("zeroTrustAccessApplication"))).toHaveLength(1);
 });
 
 test("the dev hostname is made after its gate", () => {
@@ -86,9 +96,17 @@ test("the workflow can read the CI token from the stack's outputs", () => {
   expect(dev.outputs.ciAccessClientSecret).toBe("ci-token-secret");
 });
 
-test("a dev stack with nobody allowed in, or a list that isn't addresses, does not come up", () => {
-  expect(parseEmails(" a@example.com ,b@example.com,")).toEqual(["a@example.com", "b@example.com"]);
-  expect(() => parseEmails(" , ")).toThrow(/nobody could sign in/);
-  // The message counts the bad entries without repeating them: the list is a secret.
-  expect(() => parseEmails("a@example.com, everyone")).toThrow("1 of 2 entries are not email addresses");
+test("the shared policy must be there once, and must make people sign in", () => {
+  expect(sharedPolicyId(account, "Mergepond staging admins (Pulumi)")).toBe("mp-staging-admins");
+  expect(() => sharedPolicyId([], "Mergepond staging admins (Pulumi)")).toThrow(/found 0/);
+  expect(() => sharedPolicyId([...account, account[1]!], "Mergepond staging admins (Pulumi)")).toThrow(/found 2/);
+  // A bypass or service-auth policy under the name would open the site, not guard it.
+  expect(() => sharedPolicyId(account, "Mergepond staging Stripe webhook bypass (Pulumi)")).toThrow(/not "allow"/);
+  expect(() => sharedPolicyId(account, "Mergepond staging machines (Pulumi)")).toThrow(/not "allow"/);
+  expect(() => sharedPolicyId([{ name: "x", decision: "allow" }], "x")).toThrow(/no id/);
+});
+
+test("setup.sh looks for the same policy before it sets the stack up", async () => {
+  const setup = await readFile(new URL("../scripts/setup.sh", import.meta.url), "utf8");
+  expect(setup).toContain(`people="${DEV.GATE!.peoplePolicy}"`);
 });
