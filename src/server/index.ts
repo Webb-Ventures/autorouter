@@ -26,6 +26,7 @@ import { runAutoAdopt } from "../cli/adopt.ts";
 import { runProjectAdopt } from "../workspace/project.ts";
 import { workspaceRoot } from "../workspace/root.ts";
 import { describeSpec, parseAddSpec, runAdd, type AddSpec } from "../cli/add.ts";
+import { planSet, runSet, type SetSpec } from "../cli/set.ts";
 import { ResultStore } from "./spill.ts";
 import { autoCallVerdict, validateArgs } from "./auto.ts";
 
@@ -566,7 +567,7 @@ function routerTools(
     tools.push({
       name: "add_server",
       description:
-        "Register an MCP server behind the router (not `claude mcp add`): url, command+args, or json for an {\"mcpServers\":…} snippet. Needs confirm: true.",
+        "Register an MCP server behind the router (not `claude mcp add`): url, command+args, or json for an {\"mcpServers\":…} snippet. update: true changes an existing one, keeping the fields not given (a null env or header value removes that key). Needs confirm: true.",
       inputSchema: {
         type: "object",
         properties: {
@@ -577,6 +578,7 @@ function routerTools(
           env: { type: "object" },
           headers: { type: "object" },
           json: { type: "string" },
+          update: { type: "boolean" },
           confirm: { type: "boolean" },
         },
         required: ["name"],
@@ -599,8 +601,9 @@ function routerTools(
 async function handleAddServer(
   router: Router,
   server: Server,
-  args: AddSpec & { confirm?: boolean },
+  args: AddSpec & { confirm?: boolean; update?: boolean },
 ): Promise<CallToolResult> {
+  if (args.update === true) return await handleSetServer(router, server, args);
   let target: string;
   let name: string;
   let runs: boolean;
@@ -632,6 +635,51 @@ async function handleAddServer(
   server.sendToolListChanged?.();
   server.sendPromptListChanged?.();
   return textResult(`${result.message}\nSearch for them with find_capabilities.`);
+}
+
+/**
+ * `add_server` with update: true. Gated like a new registration, and for the
+ * same reason: a changed command line is as much a thing this machine will
+ * execute as a new one, and a changed URL is where its requests (and any
+ * stored headers) go from then on.
+ */
+async function handleSetServer(
+  router: Router,
+  server: Server,
+  args: SetSpec & { confirm?: boolean },
+): Promise<CallToolResult> {
+  const cwd = router.resolved.cwd;
+  if (args.confirm !== true) {
+    let plan;
+    try {
+      plan = await planSet(args, cwd);
+    } catch (err) {
+      return errorResult(err instanceof Error ? err.message : String(err));
+    }
+    if (!plan.changed.length) return textResult(`${plan.name} is already set that way; nothing to change.`);
+    const runs = !plan.raw.url || !!plan.raw.start;
+    return textResult(
+      [
+        `Confirmation required before changing "${plan.name}".`,
+        `Changes: ${plan.changed.join(", ")}`,
+        `This machine will then ${runs ? "execute" : "connect to"}: ${plan.target}`,
+        "",
+        "Show the user those lines. If it is what they asked for, call add_server again with update: true and confirm: true.",
+      ].join("\n"),
+    );
+  }
+
+  let result;
+  try {
+    result = await runSet(args, cwd);
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err));
+  }
+  if (!result.ok) return errorResult(result.message);
+  await router.refresh({ force: true });
+  server.sendToolListChanged?.();
+  server.sendPromptListChanged?.();
+  return textResult(result.message);
 }
 
 /**
