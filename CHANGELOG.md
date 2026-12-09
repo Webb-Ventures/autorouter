@@ -51,6 +51,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `autorouter login` no longer fails with `Invalid code_verifier` (Stripe's
+  wording; other providers say `invalid_grant`) while other sessions are open.
+  The login kept its PKCE verifier, state and newly registered client in the
+  grant file every router shares, and a router that tried to connect to the
+  still-unauthorized server wrote its own over them. They now stay in the
+  process that started the request, a background connection no longer
+  registers a client or starts an authorization request, and a new grant is
+  stored together with the client it was issued to.
 - `adopt` no longer disables plugins that contribute things the router cannot
   stand in for. It read only `.claude-plugin/plugin.json`, so the official
   `*-lsp` plugins (no plugin.json; their marketplace entry declares
