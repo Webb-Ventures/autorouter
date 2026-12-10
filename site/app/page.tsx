@@ -527,6 +527,17 @@ export default function Home() {
               </a>
             </article>
           </div>
+          {SITE.donate.url && (
+            <div className="support reveal">
+              <p>
+                autorouter is free, and donations pay for the time to build it. Payment is handled by Stripe, and you
+                choose the amount.
+              </p>
+              <a className="btn btn-ghost" href={SITE.donate.url} rel="noopener">
+                Donate
+              </a>
+            </div>
+          )}
         </section>
 
         <section id="faq" className="section split faq">

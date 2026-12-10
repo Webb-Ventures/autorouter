@@ -185,6 +185,26 @@ describe.skipIf(!built)("the built site", () => {
     expect((await read("llms.txt")).match(new RegExp(`${SITE.url}/blog/`, "g"))).toHaveLength(POSTS.length);
   });
 
+  test("Donate goes to the Stripe link when one is set, and is nowhere when none is", async () => {
+    const { url } = SITE.donate;
+    if (url) expect(url).toMatch(/^https:\/\/(?:donate|buy)\.stripe\.com\/[\w/]+$/);
+    for (const page of PAGES) {
+      const html = await read(page);
+      const links = [...html.matchAll(/<a\s[^>]*>\s*Donate\s*<\/a>/g)].map(([tag]) => tag);
+      if (!url) {
+        expect(links).toEqual([]);
+        expect(html).not.toContain("stripe.com");
+        continue;
+      }
+      // The masthead and the footer on every page; the home page also asks under the plans.
+      expect(links.length).toBeGreaterThanOrEqual(page === "index.html" ? 3 : page === "404.html" ? 0 : 2);
+      for (const link of links) {
+        expect(link).toContain(`href="${url}"`);
+        expect(link).toContain('rel="noopener"');
+      }
+    }
+  });
+
   test("Antigravity is among the clients the page names", async () => {
     const html = await read("index.html");
     expect(SITE.description).toContain("Antigravity");

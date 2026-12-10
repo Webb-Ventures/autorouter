@@ -33,6 +33,11 @@ export function Masthead({ current }: { current?: "/blog" }) {
         ))}
       </nav>
       <div className="masthead-actions">
+        {SITE.donate.url && (
+          <a className="quiet" href={SITE.donate.url} rel="noopener">
+            Donate
+          </a>
+        )}
         <a className="quiet" href={SITE.repo}>
           <Logo path={logos.github} />
           GitHub

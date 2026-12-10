@@ -21,6 +21,7 @@ const COLUMNS = [
       { href: `${SITE.repo}/issues`, label: "Issues" },
       { href: `${SITE.repo}/blob/main/SECURITY.md`, label: "Security" },
       { href: `${SITE.repo}/blob/main/LICENSE`, label: "Licence" },
+      ...(SITE.donate.url ? [{ href: SITE.donate.url, label: "Donate" }] : []),
     ],
   },
 ];
@@ -43,7 +44,9 @@ export function Footer({ notes = false }: { notes?: boolean }) {
             <ul>
               {column.links.map((link) => (
                 <li key={link.href}>
-                  <a href={link.href}>{link.label}</a>
+                  <a href={link.href} rel={link.href === SITE.donate.url ? "noopener" : undefined}>
+                    {link.label}
+                  </a>
                 </li>
               ))}
             </ul>
