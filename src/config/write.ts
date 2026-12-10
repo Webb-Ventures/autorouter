@@ -94,3 +94,43 @@ export async function removeServers(names: string[], configPath: string | null):
   await writeText(path, `${JSON.stringify(config, null, 2)}\n`);
   return removed;
 }
+
+/** Where a server is written in the router's config: the top level, or one project's block. */
+export type ServerLocation = { raw: Record<string, any>; path: string; project?: string };
+
+/**
+ * Finds a server as it is written, not as it resolves.
+ *
+ * An edit has to start from the text in the file: the resolved entry has its
+ * `${VAR}` references expanded, and writing that back would freeze today's
+ * values (secrets included) into the config. `projects` are the roots whose
+ * servers apply to the caller, nearest first; the top level is looked at first
+ * because that is where `add` writes.
+ */
+export async function findServer(
+  name: string,
+  configPath: string | null,
+  projects: string[] = [],
+): Promise<ServerLocation | null> {
+  const path = routerConfigPath(configPath);
+  const config = await read(path);
+  const top = config.servers?.[name];
+  if (top && typeof top === "object") return { raw: top, path };
+  for (const project of projects) {
+    const raw = config.projects?.[project]?.servers?.[name];
+    if (raw && typeof raw === "object") return { raw, path, project };
+  }
+  return null;
+}
+
+/** Writes one server back where findServer found it. */
+export async function replaceServer(name: string, raw: unknown, at: { path: string; project?: string }): Promise<void> {
+  const config = await read(at.path);
+  if (at.project) {
+    const current = config.projects?.[at.project] ?? {};
+    config.projects = { ...config.projects, [at.project]: { ...current, servers: { ...current.servers, [name]: raw } } };
+  } else {
+    config.servers = { ...config.servers, [name]: raw };
+  }
+  await writeText(at.path, `${JSON.stringify(config, null, 2)}\n`);
+}

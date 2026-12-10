@@ -526,6 +526,41 @@ describe("adding a server from inside a session", () => {
     }
   }, 30_000);
 
+  /**
+   * Changing a server is gated like registering one: the first call shows what
+   * would change (by field name, never by value) and what would then run.
+   */
+  test("add_server with update: true changes an entry only after confirm, keeping the rest of it", async () => {
+    const { client, cleanup, configPath } = await connectWithConfig("claude-code", "2.1.240");
+    try {
+      const args = { name: "fake", update: true, env: { TOKEN: "s3cret-value" } };
+      const asked: any = await client.callTool({ name: "add_server", arguments: args });
+      const text = asked.content[0].text as string;
+      expect(text).toContain('Confirmation required before changing "fake"');
+      expect(text).toContain("Changes: env.TOKEN");
+      expect(text).toContain(FIXTURE);
+      expect(text).not.toContain("s3cret-value");
+      expect(JSON.parse(await readFile(configPath, "utf8")).servers.fake.env).toBeUndefined();
+
+      const done: any = await client.callTool({ name: "add_server", arguments: { ...args, confirm: true } });
+      expect(done.isError).toBeFalsy();
+      expect(done.content[0].text).not.toContain("s3cret-value");
+      expect(JSON.parse(await readFile(configPath, "utf8")).servers.fake).toEqual({
+        ...fake(),
+        env: { TOKEN: "s3cret-value" },
+      });
+
+      const missing: any = await client.callTool({
+        name: "add_server",
+        arguments: { name: "nobody", update: true, url: "https://x.example/mcp", confirm: true },
+      });
+      expect(missing.isError).toBe(true);
+      expect(missing.content[0].text).toContain('No server named "nobody"');
+    } finally {
+      await cleanup();
+    }
+  }, 60_000);
+
   test("add_server registers and the new tools are immediately findable", async () => {
     const { client, cleanup, configPath } = await connectWithConfig("claude-code", "2.1.240");
     try {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Router, CapabilityError } from "./router.ts";
 import { serve } from "./server/index.ts";
-import { runInit, type Harness } from "./cli/init.ts";
+import { runInit, HARNESS_CHOICES, isHarness, type Harness } from "./cli/init.ts";
 import { runDoctor } from "./cli/doctor.ts";
 import { runAudit } from "./cli/audit.ts";
 import { runAdopt, runRestore } from "./cli/adopt.ts";
@@ -9,6 +9,8 @@ import type { SkillMode } from "./cli/adoptExtras.ts";
 import { runAdd, runRemove } from "./cli/add.ts";
 import { runLogin, summarizeScopes } from "./cli/login.ts";
 import { runUpdate } from "./cli/update.ts";
+import { runSet } from "./cli/set.ts";
+import { runRefresh } from "./cli/refresh.ts";
 import { clearAuth, hasAuth, readAuth } from "./config/oauth.ts";
 import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
 import type { ServerEntry } from "./config/types.ts";
@@ -42,6 +44,11 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter update                    Upgrade via the package manager that
                                        installed this copy. --check to look
                                        without installing.
+  autorouter update <server...>        Update servers instead: fetch the newest
+                                       release where the launcher allows (uvx,
+                                       npx, bunx), restart the ones the router
+                                       runs, and have every session reconnect.
+                                       --servers for all of them
   autorouter login [server]            Authorize an OAuth server (opens a browser,
                                        or prints a code on a headless box);
                                        with no argument, lists what needs one
@@ -60,12 +67,20 @@ const USAGE = `autorouter — one search tool instead of every tool
                                        itself: launched once, on first use, and
                                        shared by every session. --env K=V
                                        (repeatable), --cwd DIR, --ready-timeout S
+  autorouter set <name> [changes]      Change a registered server and keep the
+                                       rest of its entry: --url, --env K=V,
+                                       --unset-env K, --header K=V,
+                                       --unset-header K, --cwd, --ready-timeout,
+                                       -- <cmd> ... for a new command line, or
+                                       --json '{"oauth":{"clientId":"…"}}' to
+                                       merge any field (null removes it)
   autorouter start <name>              Start a server the router runs now,
                                        rather than on its first use
   autorouter stop <name>               Stop a server the router started; the
                                        next use starts it again
   autorouter remove <name>             Unregister one
-  autorouter init --target <harness>   Register with claude|codex|cursor|vscode
+  autorouter init --target <harness>   Register with claude|codex|cursor|vscode|
+                                       antigravity
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
                                        and, on Claude Code, its skills and
                                        plugins — behind the router. This is what
@@ -89,9 +104,13 @@ Options
   --url URL      add: an http server
   --command C    add: a stdio server (or put the command after a bare --)
   --json SNIPPET add: a pasted {"mcpServers": {...}} block or a bare entry
-  --env K=V      add: environment for the command; repeat for more. Write
+                 set: the fields to change, merged into the entry
+  --env K=V      add, set: environment for the command; repeat for more. Write
                  K='\${K}' to read it from the environment at launch instead
                  of storing the value
+  --header K=V   add, set: an http header sent to the server; repeat for more
+  --unset-env K, --unset-header K
+                 set: remove one; repeat for more
   --cwd DIR      add: working directory for the command
   --ready-timeout S  add: seconds a started http server may take to answer
                  (default 60)
@@ -198,6 +217,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "update":
     case "upgrade": {
+      if (positionals.length || flags.servers) return await cmdRefresh(positionals, flags, rest, repeated);
       const result = await runUpdate({
         current: VERSION,
         check: Boolean(flags.check),
@@ -218,7 +238,11 @@ async function main(argv: string[]): Promise<number> {
       return await cmdLogout(positionals[0]);
 
     case "add":
-      return await cmdAdd(positionals[0], flags, rest, repeated.env ?? []);
+      return await cmdAdd(positionals[0], flags, rest, repeated);
+
+    case "set":
+    case "edit":
+      return await cmdSet(positionals[0], flags, rest, repeated);
 
     case "start":
       return await cmdStart(positionals[0]);
@@ -333,22 +357,105 @@ async function cmdStop(name: string | undefined): Promise<number> {
 }
 
 /** `--env K=V`, as many times as given. Split on the first "=": values contain them. */
-function parseEnv(pairs: string[]): Record<string, string> | undefined {
+function parseEnv(pairs: string[] = [], flag = "--env"): Record<string, string> | undefined {
   if (!pairs.length) return undefined;
   const env: Record<string, string> = {};
   for (const pair of pairs) {
     const [key, value] = splitOnce(pair ?? "", "=");
-    if (!key || value === undefined) throw new Error(`--env takes KEY=VALUE, got "${pair}".`);
+    if (!key || value === undefined) throw new Error(`${flag} takes KEY=VALUE, got "${pair}".`);
     env[key] = value;
   }
   return env;
+}
+
+/** The keys to set and, as nulls, the ones to remove. */
+function keyChanges(
+  set: Record<string, string> | undefined,
+  unset: string[] = [],
+): Record<string, string | null> | undefined {
+  const out: Record<string, string | null> = { ...set };
+  for (const key of unset) out[key] = null;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Changes a server that is already registered.
+ *
+ * `add` under the same name replaces the entry outright, so moving a URL that
+ * way dropped the `oauth` block and every env key that was not retyped.
+ */
+async function cmdSet(
+  name: string | undefined,
+  flags: Flags,
+  rest: string[],
+  repeated: Record<string, string[]>,
+): Promise<number> {
+  const fromFlag = flags.command ? splitCommand(flags.command) : null;
+  const line = fromFlag ?? (rest.length ? rest : null);
+  try {
+    const result = await runSet({
+      name,
+      url: flags.url as string | undefined,
+      command: line?.[0],
+      args: line?.slice(1),
+      json: typeof flags.json === "string" ? flags.json : undefined,
+      env: keyChanges(parseEnv(repeated.env), repeated["unset-env"]),
+      headers: keyChanges(parseEnv(repeated.header, "--header"), repeated["unset-header"]),
+      cwd: flags.cwd as string | undefined,
+      readyTimeoutSec: num(flags["ready-timeout"]),
+    }, process.cwd(), {
+      // stderr, so stdout carries only the result line.
+      onProgress: (line) => console.error(line),
+    });
+    console.log(result.message);
+    if (!result.ok) console.log(`Fix it with another \`autorouter set ${result.name}\`; the change is saved.`);
+    return result.ok ? 0 : 1;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+}
+
+/**
+ * `update` with server names: brings those servers up to date, not the router.
+ *
+ * The same word on purpose. "Update my MCP servers" is what people type, and a
+ * second verb for it would be one more thing to look up.
+ */
+async function cmdRefresh(
+  names: string[],
+  flags: Flags,
+  rest: string[],
+  repeated: Record<string, string[]>,
+): Promise<number> {
+  // Changing an entry is `set`; say so rather than quietly ignoring the flags.
+  const edits = ["url", "env", "header", "cwd", "command"].filter((f) => f in flags || repeated[f]?.length);
+  if (edits.length || rest.length) {
+    console.error(
+      `\`autorouter update ${names[0] ?? "<name>"}\` fetches a newer release of a server; it does not change its entry.\n` +
+        `To change ${edits.length ? edits.map((f) => `--${f}`).join(", ") : "its command"}: autorouter set ${names[0] ?? "<name>"} …`,
+    );
+    return 1;
+  }
+  try {
+    const result = await runRefresh({ names, all: Boolean(flags.servers) }, process.cwd(), {
+      // stderr, so stdout carries one line per server and the summary.
+      onProgress: (line) => console.error(line),
+      onResult: (update) => console.log(update.message),
+    });
+    console.log(result.message);
+    return result.ok ? 0 : 1;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
 }
 
 async function cmdAdd(
   name: string | undefined,
   flags: Flags,
   rest: string[],
-  envPairs: string[],
+  repeated: Record<string, string[]>,
 ): Promise<number> {
   // Passed whole, "npx -y foo" was spawned as a program of that name.
   const fromFlag = flags.command ? splitCommand(flags.command) : null;
@@ -361,7 +468,8 @@ async function cmdAdd(
       command: fromFlag ? fromFlag[0] : rest[0],
       args: fromFlag ? fromFlag.slice(1) : rest.slice(1),
       json: flags.json as string | undefined,
-      env: parseEnv(envPairs),
+      env: parseEnv(repeated.env),
+      headers: parseEnv(repeated.header, "--header"),
       cwd: flags.cwd as string | undefined,
       readyTimeoutSec: num(flags["ready-timeout"]),
     }, process.cwd(), {
@@ -633,8 +741,8 @@ async function cmdList(flags: Flags): Promise<number> {
 
 async function cmdInit(flags: Flags): Promise<number> {
   const harness = (flags.target ?? flags.harness) as Harness | undefined;
-  if (!harness || !["claude", "codex", "cursor", "vscode"].includes(harness)) {
-    console.error("Specify --target claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`Specify --target ${HARNESS_CHOICES}`);
     return 1;
   }
   // Register this same program. The published build is one JavaScript file, which any
@@ -721,8 +829,8 @@ function targetsForHarness(harness: Harness, flags: Flags): { installs: (ClaudeI
 
 async function cmdAdopt(flags: Flags): Promise<number> {
   const harness = (flags.target ?? flags.harness) as Harness | undefined;
-  if (!harness || !["claude", "codex", "cursor", "vscode"].includes(harness)) {
-    console.error("Specify --target claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`Specify --target ${HARNESS_CHOICES}`);
     return 1;
   }
   const targets = targetsForHarness(harness, flags);
@@ -880,8 +988,8 @@ async function cmdAdopt(flags: Flags): Promise<number> {
 
 async function cmdRestore(flags: Flags): Promise<number> {
   const harness = flags.target as Harness;
-  if (!harness) {
-    console.error("--target is required: claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`--target is required: ${HARNESS_CHOICES}`);
     return 1;
   }
   const targets = targetsForHarness(harness, flags);
@@ -938,8 +1046,8 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply"].includes(name) &&
-        !(name === "json" && command === "add");
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers"].includes(name) &&
+        !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;
       } else if (inline === undefined && (argv[i + 1] === undefined || argv[i + 1]!.startsWith("--"))) {
