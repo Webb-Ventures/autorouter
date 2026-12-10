@@ -420,7 +420,7 @@ export default function Home() {
             <Quickstart />
             <p className="fine after">
               Then run <code>autorouter doctor</code> to see what you saved.{" "}
-              <a href={`${SITE.repo}#readme`}>Read the docs</a>
+              <a href="/docs/getting-started">Read the docs</a>
             </p>
           </div>
         </section>
@@ -544,7 +544,7 @@ export default function Home() {
           <div className="split-text reveal">
             <h2>Questions</h2>
             <p>
-              Anything else is in the <a href={`${SITE.repo}#readme`}>documentation</a>, or ask in{" "}
+              Anything else is in the <a href="/docs">documentation</a>, or ask in{" "}
               <a href={`${SITE.repo}/issues`}>GitHub issues</a>.
             </p>
           </div>
@@ -570,7 +570,7 @@ export default function Home() {
             <a className="btn btn-primary" href="#get-started">
               Get started
             </a>
-            <a className="btn btn-ghost" href={`${SITE.repo}#readme`}>
+            <a className="btn btn-ghost" href="/docs">
               Read the docs
             </a>
           </div>

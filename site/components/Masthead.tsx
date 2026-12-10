@@ -18,7 +18,7 @@ export function Mark() {
 }
 
 /** `current` names the page being read, when it is one the nav links to. */
-export function Masthead({ current }: { current?: "/blog" }) {
+export function Masthead({ current }: { current?: "/docs" | "/blog" }) {
   return (
     <header className="masthead">
       <a className="wordmark" href="/" aria-label="autorouter home">

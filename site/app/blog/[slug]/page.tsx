@@ -107,7 +107,7 @@ export default async function PostPage({ params }: Props) {
             <a className="btn btn-primary" href="/#get-started">
               Get started
             </a>
-            <a className="btn btn-ghost" href={`${SITE.repo}#readme`}>
+            <a className="btn btn-ghost" href="/docs">
               Read the docs
             </a>
           </div>

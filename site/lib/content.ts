@@ -5,12 +5,14 @@
 import * as logos from "./logos";
 import { TOKENS, formatTokens } from "./meter";
 
-// Sections of the home page are written from the root, so the same links work from the blog.
+// Sections of the home page are written from the root, so the same links work from the
+// docs and the blog.
 export const NAV = [
   { href: "/#features", label: "Features" },
   { href: "/#how", label: "How it works" },
   { href: "/#pricing", label: "Pricing" },
   { href: "/#faq", label: "FAQ" },
+  { href: "/docs", label: "Docs" },
   { href: "/blog", label: "Blog" },
 ] as const;
 

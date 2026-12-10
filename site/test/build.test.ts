@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
 import { BLOG, POSTS } from "../lib/blog.ts";
+import { DOCS, DOCS_HOME, DOC_GROUPS } from "../lib/docs.ts";
 import { SITE } from "../lib/site.ts";
 import type { Env } from "../worker/config.ts";
 import worker from "../worker/worker.ts";
@@ -33,7 +34,8 @@ const jsonLd = (html: string) =>
 
 /** Every page of the build, as the file `next build` writes for it. */
 const POST_PAGES = POSTS.map((post) => `blog/${post.slug}.html`);
-const PAGES = ["index.html", "404.html", "blog.html", ...POST_PAGES];
+const DOC_PAGES = DOCS.map((doc) => `docs/${doc.slug}.html`);
+const PAGES = ["index.html", "404.html", "docs.html", ...DOC_PAGES, "blog.html", ...POST_PAGES];
 
 /** The Worker in front of the built files, as wrangler runs it. */
 const assets: Env = {
@@ -146,6 +148,60 @@ describe.skipIf(!built)("the built site", () => {
     expect((await read("index.html")).match(/href="\/blog"/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
+  test("the documentation's front page lists every page under its section", async () => {
+    const html = await read("docs.html");
+    expect(DOCS.length).toBeGreaterThan(0);
+    expect(text(html.match(/<title>([\s\S]*?)<\/title>/)![1]!)).toBe(`${DOCS_HOME.title} | ${SITE.name}`);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
+    expect(meta(html, "description")).toBe(DOCS_HOME.description);
+    expect(html).toContain(`<link rel="canonical" href="${SITE.url}/docs"/>`);
+    expect(meta(html, "og:image")).toBe(`${SITE.url}/og.png`);
+    const sections = [...html.matchAll(/<section class="doc-group"[\s\S]*?<\/section>/g)].map(([section]) => section);
+    expect(sections.map((section) => text(section.match(/<h2[^>]*>([\s\S]*?)<\/h2>/)![1]!))).toEqual(DOC_GROUPS.map((group) => group.name));
+    const listed = sections.map((section) => [...section.matchAll(/<h3><a href="\/docs\/([^"]+)"/g)].map(([, slug]) => slug));
+    expect(listed).toEqual(DOC_GROUPS.map((group) => group.pages.map((doc) => doc.slug)));
+    expect(jsonLd(html).map((node) => node["@type"])).toEqual(["CollectionPage", "BreadcrumbList"]);
+    // The home page's masthead, quick start, questions, closing and footer lead to the docs.
+    expect((await read("index.html")).match(/href="\/docs(?:\/getting-started)?"/g)?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  test("each doc is one article with its own title, description, address and menu", async () => {
+    for (const doc of DOCS) {
+      const html = await read(`docs/${doc.slug}.html`);
+      const url = `${SITE.url}/docs/${doc.slug}`;
+      const headings = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)];
+      expect(headings).toHaveLength(1);
+      expect(text(headings[0]![1]!)).toBe(doc.title);
+      expect(text(html.match(/<title>([\s\S]*?)<\/title>/)![1]!)).toBe(`${doc.title} | ${SITE.name}`);
+      expect(meta(html, "description")).toBe(doc.description);
+      expect(html).toContain(`<link rel="canonical" href="${url}"/>`);
+      expect(meta(html, "og:url")).toBe(url);
+      const [article, crumbs] = jsonLd(html);
+      expect(article).toMatchObject({ "@type": "TechArticle", headline: doc.title, articleSection: doc.section });
+      expect(crumbs!["@type"]).toBe("BreadcrumbList");
+      // The menu (beside the page, and folded above it) names every page and marks this one.
+      for (const other of DOCS) expect(html.match(new RegExp(`<a href="/docs/${other.slug}"[^>]*>`, "g"))?.length).toBeGreaterThanOrEqual(2);
+      expect(html.match(new RegExp(`<a href="/docs/${doc.slug}" aria-current="page"`, "g"))).toHaveLength(2);
+      // "On this page" points at headings that are there.
+      for (const section of doc.sections) expect(html).toContain(` id="${section.id}"`);
+      expect(html).toContain(`/site/content/docs/${doc.slug}.md`);
+    }
+  });
+
+  test("every link between pages, and to a heading on one, lands somewhere", async () => {
+    const pages = new Map<string, string>();
+    for (const page of PAGES) pages.set(page === "index.html" ? "/" : `/${page.replace(/\.html$/, "")}`, await read(page));
+    for (const [from, html] of pages) {
+      for (const [, href] of html.matchAll(/<a\s[^>]*href="([^"]+)"/g)) {
+        if (!/^[/#]/.test(href!) || /\.\w+$/.test(href!)) continue; // another site, or a file
+        const [path, hash] = href!.split("#") as [string, string | undefined];
+        const target = pages.get(path === "" ? from : path);
+        expect(target, `${from} links to ${href}`).toBeDefined();
+        if (hash) expect(target, `${from} links to ${href}`).toContain(` id="${hash}"`);
+      }
+    }
+  });
+
   test("each post is one article with its own title, description, address and data", async () => {
     for (const post of POSTS) {
       const html = await read(`blog/${post.slug}.html`);
@@ -175,6 +231,8 @@ describe.skipIf(!built)("the built site", () => {
   test("the sitemap and the feed carry the blog and every post", async () => {
     const [sitemap, feed] = [await read("sitemap.xml"), await read("blog/rss.xml")];
     expect(sitemap).toContain(`<loc>${SITE.url}/blog</loc>`);
+    expect(sitemap).toContain(`<loc>${SITE.url}/docs</loc>`);
+    for (const doc of DOCS) expect(sitemap).toContain(`<loc>${SITE.url}/docs/${doc.slug}</loc>`);
     expect(feed).toContain(`<link>${SITE.url}/blog</link>`);
     for (const post of POSTS) {
       expect(sitemap).toContain(`<loc>${SITE.url}/blog/${post.slug}</loc>`);
@@ -182,7 +240,10 @@ describe.skipIf(!built)("the built site", () => {
       expect(feed).toContain(`<guid isPermaLink="true">${SITE.url}/blog/${post.slug}</guid>`);
     }
     expect(feed.match(/<item>/g)).toHaveLength(POSTS.length);
-    expect((await read("llms.txt")).match(new RegExp(`${SITE.url}/blog/`, "g"))).toHaveLength(POSTS.length);
+    // llms.txt is written from the same lists, so it names every doc and post once.
+    const llms = await read("llms.txt");
+    expect(llms.match(new RegExp(`${SITE.url}/blog/`, "g"))).toHaveLength(POSTS.length);
+    expect(llms.match(new RegExp(`${SITE.url}/docs/`, "g"))).toHaveLength(DOCS.length);
   });
 
   test("Donate goes to the Stripe link when one is set, and is nowhere when none is", async () => {

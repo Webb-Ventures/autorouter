@@ -10,10 +10,8 @@
 //   keywords: comma, separated
 //   ---
 //
-// Only server components and routes import this: it reads the disk.
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { marked } from "marked";
+// Only server components and routes import this: it reads the disk (lib/markdown.ts).
+import { minutes, sources, titled, toHtml } from "./markdown";
 
 export interface Post {
   slug: string;
@@ -23,61 +21,32 @@ export interface Post {
   date: string;
   updated: string;
   keywords: string[];
-  /** The body as HTML. Markdown from this repository only, so it is trusted. */
+  /** The body as HTML. */
   html: string;
   minutes: number;
 }
 
-const DIR = join(process.cwd(), "content", "blog");
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-function parse(file: string): Post {
-  const slug = file.replace(/\.md$/, "");
-  const fail = (why: string): never => {
-    throw new Error(`content/blog/${file}: ${why}`);
-  };
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) fail("name it in lower case with hyphens: it is the post's address");
-
-  const source = readFileSync(join(DIR, file), "utf8");
-  const head = /^---\n([\s\S]*?)\n---\n/.exec(source);
-  if (!head) return fail("starts with no --- head");
-  const fields = new Map<string, string>();
-  for (const line of head[1]!.split("\n")) {
-    const pair = /^([a-z]+):\s*(.+)$/.exec(line);
-    if (!pair) return fail(`expected "key: value" in the head, got: ${line}`);
-    fields.set(pair[1]!, pair[2]!.trim());
-  }
-  const need = (key: string) => fields.get(key) ?? fail(`the head has no ${key}`);
-
-  const [title, description, date] = [need("title"), need("description"), need("date")];
-  const updated = fields.get("updated") ?? date;
-  if (title.length > 70) fail(`the title is ${title.length} characters; 70 is what a search result shows`);
-  if (description.length > 170) fail(`the description is ${description.length} characters; keep it under 170`);
-  for (const day of [date, updated]) {
-    if (!DAY.test(day) || Number.isNaN(Date.parse(day))) fail(`"${day}" is not a date (YYYY-MM-DD)`);
-  }
-  if (updated < date) fail("updated is before date");
-
-  const body = source.slice(head[0].length);
-  // The page has the one h1, from the title.
-  if (/^# /m.test(body.replace(/```[\s\S]*?```/g, ""))) fail("start headings at ## (the title is the h1)");
-  return {
-    slug,
-    title,
-    description,
-    date,
-    updated,
-    keywords: (fields.get("keywords") ?? "").split(",").map((k) => k.trim()).filter(Boolean),
-    html: marked.parse(body, { async: false, gfm: true }),
-    minutes: Math.max(1, Math.round(body.split(/\s+/).length / 220)),
-  };
-}
-
 /** Every post, newest first; posts of one day in the order of their names. */
-export const POSTS: Post[] = readdirSync(DIR)
-  .filter((file) => file.endsWith(".md"))
-  .sort()
-  .map(parse)
+export const POSTS: Post[] = sources("blog")
+  .map((source): Post => {
+    const date = source.need("date");
+    const updated = source.get("updated") ?? date;
+    for (const day of [date, updated]) {
+      if (!DAY.test(day) || Number.isNaN(Date.parse(day))) source.fail(`"${day}" is not a date (YYYY-MM-DD)`);
+    }
+    if (updated < date) source.fail("updated is before date");
+    return {
+      slug: source.slug,
+      ...titled(source),
+      date,
+      updated,
+      keywords: (source.get("keywords") ?? "").split(",").map((k) => k.trim()).filter(Boolean),
+      html: toHtml(source.body),
+      minutes: minutes(source.body),
+    };
+  })
   .sort((a, b) => b.date.localeCompare(a.date));
 
 /** "10 December 2026", whatever the machine's own time zone. */

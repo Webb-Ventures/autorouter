@@ -8,7 +8,7 @@ const COLUMNS = [
   {
     title: "Resources",
     links: [
-      { href: `${SITE.repo}#readme`, label: "Documentation" },
+      { href: "/docs", label: "Documentation" },
       { href: "/blog", label: "Blog" },
       { href: `${SITE.repo}/blob/main/CHANGELOG.md`, label: "Changelog" },
       { href: SITE.npm, label: "npm package" },

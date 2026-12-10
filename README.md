@@ -1011,6 +1011,18 @@ pnpm --filter @autorouter/site preview    # the built page behind the Worker, ht
 pnpm --filter @autorouter/site test       # Vitest; the checks on the built page need a build first
 ```
 
+The pages under `/docs` and `/blog` are Markdown files in `site/content/docs` and
+`site/content/blog`, one file per page, named for the page's address. Each starts with a
+`---` head (`site/lib/docs.ts` and `site/lib/blog.ts` say which fields), and the build fails,
+naming the file, if a field is missing or a title or description is too long for a search
+result. The docs say at more length what this README says, so a change to a command or a
+setting here is a change to its page there. The sitemap, the feed and `llms.txt` are written
+from the same files.
+
+`SITE.donate.url` in `site/lib/site.ts` takes a Stripe Payment Link; the site shows its Donate
+links only once that is set. `pnpm --filter @autorouter/site run favicon` redraws
+`site/public/favicon.ico` after a change to the mark.
+
 Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
 `dev.autorouter.dev`, which is behind Cloudflare Access (`.github/workflows/dev.yml`).
 [autorouter.dev](https://autorouter.dev) itself changes only with a release: merging `main`
