@@ -769,7 +769,7 @@ one install while running the other.
 
 Three cases do not run a package manager, and say so instead: a copy unpacked by
 `npx`/`bunx`/`pnpm dlx` (nothing to upgrade — those refetch every run), a git
-checkout (`git pull && bun install && bun run build`), and a layout it cannot
+checkout (`git pull && pnpm install && pnpm run build`), and a layout it cannot
 identify. All three still report whether a newer version exists.
 
 The router is a long-lived stdio server, so a harness that already has it
@@ -983,18 +983,40 @@ Code then refuses any Skill-tool call for it ("disabled for model invocation");
 ## Development
 
 ```sh
-bun install
-bun test
-bun run src/cli.ts doctor
-bun run build          # bun build src/cli.ts --target=node --outfile dist/cli.js
+pnpm install           # the whole workspace; add --filter autorouter-mcp for the CLI alone
+pnpm test              # Vitest
+pnpm run doctor        # the CLI from source (tsx src/cli.ts doctor)
+pnpm run build         # esbuild: src/cli.ts and its dependencies into dist/cli.js
 ```
 
-The build targets Node so `npx` works for people who do not have Bun.
+Development needs Node 22 or later and [pnpm](https://pnpm.io). The build is one file
+that runs on Node 18 and later, so `npx` works with nothing else installed.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants worth knowing before
 changing anything — chiefly that nothing is spawned at startup, that every write
 `adopt` makes has to restore byte for byte, and that the selector subprocess runs
 with no tools by design.
+
+### The website
+
+[autorouter.dev](https://autorouter.dev) is the page in `site/`: a Next.js app, exported
+as static files and served by a Cloudflare Worker. It and `infra/pulumi` are private packages
+in the pnpm workspace (`pnpm-workspace.yaml`): neither is part of the npm package, and CI
+fails if a file or dependency of theirs would ship.
+
+```sh
+pnpm install
+pnpm --filter @autorouter/site dev        # Next.js dev server, http://localhost:3000
+pnpm --filter @autorouter/site preview    # the built page behind the Worker, http://localhost:8787
+pnpm --filter @autorouter/site test       # Vitest; the checks on the built page need a build first
+```
+
+Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
+`dev.autorouter.dev`, which is behind Cloudflare Access (`.github/workflows/dev.yml`).
+[autorouter.dev](https://autorouter.dev) itself changes only with a release: merging `main`
+into a `release/vX.Y.Z` branch applies the stack and deploys the page once a reviewer approves
+the run (`.github/workflows/deploy.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
+the first-time setup.
 
 ## Licence
 

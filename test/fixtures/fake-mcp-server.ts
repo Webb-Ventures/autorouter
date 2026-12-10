@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S node --import tsx
 /**
  * A tiny downstream MCP server used by the router's end-to-end tests. It
  * deliberately paginates tools/list so the router's cursor-following is

@@ -1,5 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -554,7 +554,7 @@ describe("oauth.scopes", () => {
 describe("autorouter login with a configured oauth block", () => {
   async function configure(oauth: unknown): Promise<string> {
     const cwd = await mkdtemp(join(home, "cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { gmail: { url: MCP, oauth } } }),
     );

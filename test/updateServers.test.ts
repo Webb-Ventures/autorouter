@@ -1,10 +1,14 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
+import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
-const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+import { CLI, FIXTURE, fake, node } from "./support.ts";
+
+/** What the fake server is launched with: Node, then its arguments. */
+const NODE = fake().command;
+const LAUNCH = [NODE, ...fake().args].join(" ");
 
 /** A sandboxed home, cache and router config, as in catalogCache.test.ts. */
 async function sandbox(config: Record<string, unknown>) {
@@ -94,7 +98,7 @@ describe("changing an entry keeps what was not named", () => {
   test("set rewrites the entry in the config, relaunches it and re-indexes", async () => {
     const { dir, written, cleanup } = await sandbox({
       import: [],
-      servers: { fake: { command: "bun", args: [FIXTURE], env: { KEEP: "1" }, login: "fake login" } },
+      servers: { fake: { ...fake(), env: { KEEP: "1" }, login: "fake login" } },
     });
     const log = join(dir, "launches.log");
     try {
@@ -107,8 +111,7 @@ describe("changing an entry keeps what was not named", () => {
       // The value is in the config and nowhere in what gets printed.
       expect(res.message).not.toContain(log);
       expect((await written()).servers.fake).toEqual({
-        command: "bun",
-        args: [FIXTURE],
+        ...fake(),
         env: { KEEP: "1", FAKE_MCP_LAUNCH_LOG: log },
         login: "fake login",
       });
@@ -127,7 +130,7 @@ describe("changing an entry keeps what was not named", () => {
   test("a server defined in a harness is not the router's to edit", async () => {
     const { dir, written, cleanup } = await sandbox({ import: ["claude"] });
     try {
-      await writeFile(join(dir, ".claude.json"), JSON.stringify({ mcpServers: { theirs: { command: "bun", args: [FIXTURE] } } }));
+      await writeFile(join(dir, ".claude.json"), JSON.stringify({ mcpServers: { theirs: fake() } }));
       const { runSet } = await import("../src/cli/set.ts");
       await expect(runSet({ name: "theirs", env: { A: "1" } }, dir)).rejects.toThrow(/not from the router's own config/);
       await expect(runSet({ name: "nobody", env: { A: "1" } }, dir)).rejects.toThrow(/No server named "nobody"/);
@@ -149,7 +152,7 @@ describe("changing an entry keeps what was not named", () => {
           import: [],
           skillPaths: [],
           selector: { mode: "off" },
-          projects: { [project]: { servers: { local: { command: "bun", args: [FIXTURE] } } } },
+          projects: { [project]: { servers: { local: fake() } } },
         }),
       );
       const { runSet } = await import("../src/cli/set.ts");
@@ -166,23 +169,23 @@ describe("changing an entry keeps what was not named", () => {
   test("the CLI takes repeated --env/--unset-env and refuses edits passed to update", async () => {
     const { dir, written, cleanup } = await sandbox({
       import: [],
-      servers: { fake: { command: "bun", args: [FIXTURE], env: { OLD: "1" } } },
+      servers: { fake: { ...fake(), env: { OLD: "1" } } },
     });
     try {
       const run = (...args: string[]) =>
-        Bun.spawnSync(["bun", "run", CLI, ...args], { cwd: dir, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
+        spawnSync(node(CLI).command, [...node(CLI).args, ...args], { cwd: dir, env: { ...process.env }, encoding: "utf8" });
       const set = run("set", "fake", "--env", "A=1", "--env", "B=x=y", "--unset-env", "OLD");
-      expect(set.exitCode).toBe(0);
-      expect(set.stdout.toString()).toContain("changed: env.A, env.B, env.OLD");
+      expect(set.status).toBe(0);
+      expect(set.stdout).toContain("changed: env.A, env.B, env.OLD");
       expect((await written()).servers.fake.env).toEqual({ A: "1", B: "x=y" });
 
       const json = run("set", "fake", "--json", '{"startup_timeout_sec":45}');
-      expect(json.exitCode).toBe(0);
+      expect(json.status).toBe(0);
       expect((await written()).servers.fake.startup_timeout_sec).toBe(45);
 
       const wrong = run("update", "fake", "--env", "A=2");
-      expect(wrong.exitCode).toBe(1);
-      expect(wrong.stderr.toString()).toContain("autorouter set fake");
+      expect(wrong.status).toBe(1);
+      expect(wrong.stderr).toContain("autorouter set fake");
       expect((await written()).servers.fake.env.A).toBe("1");
     } finally {
       await cleanup();
@@ -243,7 +246,7 @@ describe("updating a server in place", () => {
     const uvx = join(bin, "uvx");
     await writeFile(
       uvx,
-      `#!/bin/sh\nif [ "$1" = "--refresh" ]; then echo 2.0.0 > "${versionFile}"; shift; fi\nexec bun "$@"\n`,
+      `#!/bin/sh\nif [ "$1" = "--refresh" ]; then echo 2.0.0 > "${versionFile}"; shift; fi\nexec "${NODE}" "$@"\n`,
     );
     await chmod(uvx, 0o755);
     return { uvx, versionFile };
@@ -261,8 +264,8 @@ describe("updating a server in place", () => {
           skillPaths: [],
           selector: { mode: "off" },
           servers: {
-            tool: { command: uvx, args: [FIXTURE], env: { FAKE_MCP_VERSION_FILE: versionFile } },
-            other: { command: "bun", args: [FIXTURE, "--second"], env: { FAKE_MCP_LAUNCH_LOG: log } },
+            tool: { command: uvx, args: fake().args, env: { FAKE_MCP_VERSION_FILE: versionFile } },
+            other: { ...fake("--second"), env: { FAKE_MCP_LAUNCH_LOG: log } },
           },
         }),
       );
@@ -294,7 +297,7 @@ describe("updating a server in place", () => {
   test("a launcher the router cannot refresh is restarted and said to be so; an unknown name changes nothing", async () => {
     const { dir, cleanup } = await sandbox({
       import: [],
-      servers: { fake: { command: "bun", args: [FIXTURE] } },
+      servers: { fake: fake() },
     });
     try {
       const { runRefresh } = await import("../src/cli/refresh.ts");
@@ -306,7 +309,7 @@ describe("updating a server in place", () => {
 
       const res = await runRefresh({ names: [], all: true }, dir);
       expect(res.ok).toBe(true);
-      expect(res.updates[0]!.message).toContain("bun is not a launcher the router can ask for a newer release");
+      expect(res.updates[0]!.message).toContain("is not a launcher the router can ask for a newer release");
       expect(res.updates[0]!.message).toContain("version 1.0.0");
     } finally {
       await cleanup();
@@ -320,7 +323,7 @@ describe("updating a server in place", () => {
       const cache = join(dir, "bunx-501-thing@latest");
       await mkdir(join(cache, "node_modules"), { recursive: true });
       const update = await updateServer(
-        { name: "thing", origin: "config", transport: "stdio", command: "bun", args: [FIXTURE] },
+        { name: "thing", origin: "config", transport: "stdio", ...fake() },
         { plan: () => ({ tool: "bunx", pkg: "thing@latest", pinned: false, cache }) },
       );
       expect(update.ok).toBe(true);
@@ -330,12 +333,12 @@ describe("updating a server in place", () => {
       // A pin is left alone and said to be one, with the command that moves it.
       await mkdir(cache, { recursive: true });
       const pinned = await updateServer(
-        { name: "thing", origin: "config", transport: "stdio", command: "bun", args: [FIXTURE, "thing@1.2.3"] },
+        { name: "thing", origin: "config", transport: "stdio", ...fake("thing@1.2.3") },
         { plan: () => ({ tool: "bunx", pkg: "thing@1.2.3", pinned: true, cache }) },
       );
       expect(pinned.ok).toBe(true);
       expect(pinned.message).toContain("pinned to thing@1.2.3, so there is nothing newer to fetch");
-      expect(pinned.message).toContain(`autorouter set thing -- bun ${FIXTURE} thing@<version>`);
+      expect(pinned.message).toContain(`autorouter set thing -- ${LAUNCH} thing@<version>`);
       expect(await stat(cache).catch(() => null)).not.toBeNull();
     } finally {
       await cleanup();
@@ -353,8 +356,8 @@ describe("updating a server in place", () => {
           skillPaths: [],
           selector: { mode: "off" },
           servers: {
-            one: { command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: a } },
-            two: { command: "bun", args: [FIXTURE, "--second"], env: { FAKE_MCP_LAUNCH_LOG: b } },
+            one: { ...fake(), env: { FAKE_MCP_LAUNCH_LOG: a } },
+            two: { ...fake("--second"), env: { FAKE_MCP_LAUNCH_LOG: b } },
           },
         }),
       );

@@ -1,4 +1,5 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach } from "vitest";
+import { existsSync } from "node:fs";
 import { mkdtemp, writeFile, mkdir, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -126,7 +127,7 @@ describe("antigravity: init", () => {
     await write(legacy(), { mcpServers: {} });
     await init();
     expect((await readJsonFile(legacy())).mcpServers.autorouter.command).toBe("node");
-    expect(await Bun.file(current()).exists()).toBe(false);
+    expect(existsSync(current())).toBe(false);
   });
 
   test("adds the primer to the global rules file once, keeping what is there", async () => {

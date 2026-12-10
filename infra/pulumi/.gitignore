@@ -1,0 +1,8 @@
+node_modules/
+.env
+# What a preview with --save-plan leaves behind (.github/workflows/infra.yml). A plan holds
+# resource ids in the clear.
+plan.json
+plan.json.enc
+changes.json
+preview.txt

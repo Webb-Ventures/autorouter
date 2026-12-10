@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The published `dist/cli.js` is bundled with esbuild instead of Bun. The source,
+  the dependencies and their versions are the same; only the bundler differs.
+- A source checkout is now installed and built with pnpm
+  (`pnpm install && pnpm run build`), and `autorouter update` says so. Registering
+  the router from a checkout (`init`) writes the runtime and flags it was started
+  with, rather than assuming Bun.
+
 ### Added
 
 - Antigravity is a supported harness. `autorouter init --target antigravity`
@@ -189,6 +198,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Pre-release builds on npm. Every change merged to `main` is published as
+  `autorouter-mcp@dev` (`npx autorouter-mcp@dev`), versioned `X.Y.Z-dev.N`. `latest` is
+  untouched and `autorouter update` never moves an install onto one.
 - More than one Claude Code install per machine. Every Claude path follows
   `CLAUDE_CONFIG_DIR` the way Claude Code does: `settings.json`, `skills/`,
   `plugins/`, transcripts and `CLAUDE.md` come from that dir, and so does
