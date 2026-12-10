@@ -613,7 +613,7 @@ async function authorize(
 
     // auth() returned REDIRECT: the URL has been printed (and, in browser mode,
     // opened). Where the code comes back from is the only difference.
-    pendingState = (await readAuth(entry.name)).state;
+    pendingState = provider.pendingState;
     const code =
       mode === "manual"
         ? await readPastedCode(pendingState)

@@ -1,19 +1,23 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLogin } from "../src/cli/login.ts";
 import { runLocalLogin } from "../src/cli/loginLocal.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
+import { fake } from "./support.ts";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
+/** Node, as a login command: `node -e <script>`. */
+const NODE = process.execPath;
+const write = (path: string, what: string) => `require("node:fs").writeFileSync(${JSON.stringify(path)}, ${what})`;
+
 
 let dir: string;
 const prev = { home: process.env.AUTOROUTER_HOME, config: process.env.AUTOROUTER_CONFIG };
 
 /** Writes a router config holding exactly these servers and nothing imported. */
 async function configure(servers: Record<string, unknown>): Promise<void> {
-  await Bun.write(join(dir, ".autorouter.json"), JSON.stringify({ import: [], servers }));
+  await writeFile(join(dir, ".autorouter.json"), JSON.stringify({ import: [], servers }));
 }
 
 beforeEach(async () => {
@@ -54,7 +58,7 @@ describe("login key on a server entry", () => {
 
 describe("autorouter login <stdio server>", () => {
   test("with no sign-in command, starts the server and reports what answered", async () => {
-    await configure({ fake: { command: "bun", args: [FIXTURE] } });
+    await configure({ fake: fake() });
     const result = await runLogin({ server: "fake", cwd: dir });
     expect(result.ok).toBe(true);
     // New reach, so the CLI follows it with a reindex.
@@ -65,38 +69,37 @@ describe("autorouter login <stdio server>", () => {
 
   test("runs the command after --, with the server's env, before starting it", async () => {
     const marker = join(dir, "signed-in");
-    await configure({ fake: { command: "bun", args: [FIXTURE], env: { FAKE_PROFILE: "work" } } });
+    await configure({ fake: { ...fake(), env: { FAKE_PROFILE: "work" } } });
     const result = await runLogin({
       server: "fake",
       cwd: dir,
-      loginCommand: ["bun", "-e", `await Bun.write(${JSON.stringify(marker)}, process.env.FAKE_PROFILE ?? "unset")`],
+      loginCommand: [NODE, "-e", write(marker, 'process.env.FAKE_PROFILE ?? "unset"')],
     });
     expect(result.ok).toBe(true);
     expect(result.authorized).toBe(true);
     expect(result.message).toContain("fake: signed in");
-    expect(await Bun.file(marker).text()).toBe("work");
+    expect(await readFile(marker, "utf8")).toBe("work");
   });
 
   test("falls back to the configured login command", async () => {
     const marker = join(dir, "configured");
     await configure({
       fake: {
-        command: "bun",
-        args: [FIXTURE],
-        login: ["bun", "-e", `await Bun.write(${JSON.stringify(marker)}, "ran")`],
+        ...fake(),
+        login: [NODE, "-e", write(marker, '"ran"')],
       },
     });
     const result = await runLogin({ server: "fake", cwd: dir });
     expect(result.ok).toBe(true);
-    expect(await Bun.file(marker).text()).toBe("ran");
+    expect(await readFile(marker, "utf8")).toBe("ran");
   });
 
   test("a failed sign-in command is a failed login, and the server is not started", async () => {
-    await configure({ fake: { command: "bun", args: [FIXTURE] } });
+    await configure({ fake: fake() });
     const result = await runLogin({
       server: "fake",
       cwd: dir,
-      loginCommand: ["bun", "-e", "process.exit(3)"],
+      loginCommand: [NODE, "-e", "process.exit(3)"],
     });
     expect(result.ok).toBe(false);
     expect(result.authorized).toBeUndefined();
@@ -104,7 +107,7 @@ describe("autorouter login <stdio server>", () => {
   });
 
   test("names a sign-in command that is not installed", async () => {
-    await configure({ fake: { command: "bun", args: [FIXTURE] } });
+    await configure({ fake: fake() });
     const result = await runLogin({
       server: "fake",
       cwd: dir,
@@ -115,7 +118,7 @@ describe("autorouter login <stdio server>", () => {
   });
 
   test("a server that exits instead of starting is reported, with the next step", async () => {
-    await configure({ broken: { command: "bun", args: ["-e", "process.exit(1)"] } });
+    await configure({ broken: { command: NODE, args: ["-e", "process.exit(1)"] } });
     const result = await runLogin({ server: "broken", cwd: dir });
     expect(result.ok).toBe(false);
     expect(result.message).toContain("broken: the server did not start");
@@ -123,7 +126,7 @@ describe("autorouter login <stdio server>", () => {
   });
 
   test("gives up on a server that never answers", async () => {
-    const entry = normalizeServer("hung", { command: "bun", args: ["-e", "setTimeout(() => {}, 60000)"] }, "config");
+    const entry = normalizeServer("hung", { command: NODE, args: ["-e", "setTimeout(() => {}, 60000)"] }, "config");
     if (entry?.transport !== "stdio") throw new Error("expected a stdio entry");
     const started = Date.now();
     const result = await runLocalLogin(entry, { timeoutMs: 300 });
@@ -134,7 +137,7 @@ describe("autorouter login <stdio server>", () => {
   });
 
   test("refuses each OAuth-only flag by name", async () => {
-    await configure({ fake: { command: "bun", args: [FIXTURE] } });
+    await configure({ fake: fake() });
     const result = await runLogin({ server: "fake", cwd: dir, device: true, scopes: "a,b" });
     expect(result.ok).toBe(false);
     expect(result.message).toContain("--scopes, --device do not apply");

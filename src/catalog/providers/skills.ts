@@ -2,7 +2,7 @@ import { join, basename, dirname, isAbsolute } from "node:path";
 import type { Capability } from "../types.ts";
 import { estimateTokens } from "../types.ts";
 import { parseFrontmatter, keywordsFrom } from "../frontmatter.ts";
-import { absPath, claudeInstall, inClaudeDir, type ClaudeInstall } from "../../util/paths.ts";
+import { absPath, claudeInstall, homeDir, inClaudeDir, type ClaudeInstall } from "../../util/paths.ts";
 import { findByName, mapLimit, readText } from "../../util/fs.ts";
 import { listInstalledPlugins, type InstalledPlugin } from "../../config/adapters/plugins.ts";
 import { gitRoot, isHome, nestedSkillDirs, projectDirs } from "../../workspace/root.ts";
@@ -99,6 +99,21 @@ export async function collectSkills(
     sources.push(file);
   });
   return { capabilities, sources };
+}
+
+/**
+ * True for a skill that belongs to Antigravity: one under `~/.gemini/` or in a
+ * workspace's `.agents/skills`.
+ *
+ * The router indexes these so every host can search them, but Claude Code never
+ * loaded them, so there is nothing of Claude Code's to hide: writing a
+ * skillOverrides entry for one would only add a line to its settings, and
+ * `doctor` would report a skill as "still loaded" by a harness that cannot see it.
+ */
+export function isAntigravitySkill(cap: Capability): boolean {
+  const file = cap.bodyPath;
+  if (!file) return false;
+  return file.startsWith(`${join(homeDir(), ".gemini")}/`) || /\/\.agents?\/skills\//.test(file);
 }
 
 /** Directory walks or file reads in flight at once; see mapLimit. */

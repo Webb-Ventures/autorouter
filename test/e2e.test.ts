@@ -1,10 +1,10 @@
-import { test, expect, describe, beforeAll, afterAll } from "bun:test";
+import { test, expect, describe, beforeAll, afterAll } from "vitest";
 import { mkdtemp, writeFile, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Router } from "../src/router.ts";
+import { fake } from "./support.ts";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
 
 let dir: string;
 let router: Router;
@@ -21,7 +21,7 @@ beforeAll(async () => {
     JSON.stringify({
       // No harness imports: the test must see exactly what it configured.
       import: [],
-      servers: { fake: { command: "bun", args: [FIXTURE] } },
+      servers: { fake: fake() },
       skillPaths: [join(dir, "skills")],
       selector: { mode: "off" },
     }),

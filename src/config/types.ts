@@ -92,7 +92,7 @@ export type ServerSpec =
 export type ServerEntry = ServerSpec & {
   /** Stable id used in capability ids, e.g. "supabase". */
   name: string;
-  /** Which adapter contributed it: "claude" | "codex" | "cursor" | ... */
+  /** Which adapter contributed it: "claude" | "codex" | "cursor" | "antigravity" | ... */
   origin: string;
   disabled?: boolean;
 };
@@ -223,6 +223,14 @@ export type RouterConfig = {
   /** Seconds before the on-disk catalog is considered stale. */
   cacheTtlSec: number;
   /**
+   * How often a running `serve` looks for a changed config, grant or reindex
+   * request, in seconds. On a change it rebuilds and tells the host its tool
+   * list moved, so a server added from a terminal or by another session shows
+   * up without anyone searching first. 0 turns the watch off; changes are then
+   * noticed on the next search or tool listing, as before.
+   */
+  watchSec: number;
+  /**
    * Tool and resource results over this many tokens are not inlined.
    *
    * An inlined result is context for the rest of the session — re-read on
@@ -246,9 +254,9 @@ export type RouterConfig = {
 };
 
 export const DEFAULT_CONFIG: RouterConfig = {
-  import: ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
+  import: ["claude", "codex", "cursor", "vscode", "antigravity", "plugins", "cmux"],
   servers: {},
-  skillPaths: ["~/.claude/skills", ".claude/skills", "~/.config/skills"],
+  skillPaths: ["~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills", ".agents/skills"],
   exclude: [],
   alwaysExpose: [],
   confirm: [],
@@ -266,6 +274,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
   embeddings: { provider: "none" },
   lexicalWeight: 0.5,
   cacheTtlSec: 60 * 60 * 6,
+  watchSec: 5,
   spillOverTokens: 3000,
   spillOverrides: {},
   resultsDir: "",

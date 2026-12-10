@@ -33,7 +33,7 @@ call_capability({ id: "mcp:deployments/get_logs", arguments: { lines: 50 } })
 
 ```sh
 npm install -g autorouter-mcp        # or: npx autorouter-mcp <command>
-autorouter init --target claude      # claude | codex | cursor | vscode
+autorouter init --target claude      # claude | codex | cursor | vscode | antigravity
 autorouter adopt --target claude     # ← the step that actually saves context
 ```
 
@@ -71,8 +71,9 @@ lines with the reason.
 
 Use `--servers-only` to keep the old behaviour, `--skill-mode off` to remove the
 slash command as well, and `--keep-skill` / `--keep-plugin` to exempt individual
-ones. Codex, Cursor and VS Code have no skill or plugin concept, so there is
-nothing extra to do there.
+ones. Codex, Cursor and VS Code have no skill or plugin concept, and Antigravity
+has no setting that hides a skill while keeping it usable, so there is nothing
+extra to do there.
 
 Run `autorouter doctor` to see the difference:
 
@@ -265,7 +266,7 @@ that would carry them is permanent context — see [Slash commands](#slash-comma
 
 Harness configs are imported rather than duplicated: `~/.claude.json` (global and
 per-project; `$CLAUDE_CONFIG_DIR/.claude.json` under another install) and the repo's `.mcp.json` (see [Repo skills and servers](#repo-skills-and-servers)), `~/.codex/config.toml`, `~/.cursor/mcp.json`,
-`~/.vscode/mcp.json`, and installed Claude Code plugins. While the
+`~/.vscode/mcp.json`, Antigravity's `~/.gemini/config/mcp_config.json`, and installed Claude Code plugins. While the
 cmux terminal is running, its Computer Use server
 (`cmux-cua`) is picked up too, since cmux injects it per session rather than
 writing it to any config. Servers a harness has switched off (`disabled: true`,
@@ -382,6 +383,48 @@ which writes this, and you can write it by hand just as well:
   `.mcp.json`, and dropped on adoption: an http entry there is trusted because
   it runs nothing, and this must not become a way around that.
 
+### Changing a server
+
+`autorouter set` changes what you name and keeps the rest of the entry — its
+`oauth` block, the other env keys, a sign-in command. (`add` under the same
+name replaces the entry outright.)
+
+```sh
+autorouter set linear --url https://mcp.linear.app/sse
+autorouter set foo --env API_KEY='${API_KEY}' --unset-env OLD_KEY
+autorouter set foo -- npx -y foo-mcp@2                 # a new command line
+autorouter set api --header Authorization='Bearer …' --unset-header X-Old
+autorouter set ws --ready-timeout 120 --cwd ~/srv      # a local http server's start block
+autorouter set stripe --json '{"oauth":{"clientId":"…"}}'   # any field; null removes one
+```
+
+The change is saved, the server is started or reached to check it still
+answers, and running sessions reconnect to that one server. On a local http
+server `--env`, `--cwd` and `-- <command>` edit its `start` block, and the
+running process is replaced. The result names the fields that changed, never
+their values. Only entries in the router's own config can be changed this way;
+one a harness still owns is edited there, or adopted first.
+
+### Updating a server
+
+`autorouter update <name>…` brings servers up to date, where plain
+`autorouter update` upgrades the router itself:
+
+```sh
+autorouter update semble workspace     # these servers
+autorouter update --servers            # every server
+```
+
+For each one it fetches a newer release where the launcher has a way to ask —
+`uvx` is told to look again, `bunx` has its reused install cleared, and `npx`
+already checks on every launch — then restarts a server the router runs, lists
+what it offers now, and reports the version before and after. A version pinned
+in the command (`foo@1.2.3`) is left alone and the `set` that moves it is
+printed. For any other launcher (a binary, a wrapper script, docker) the server
+is restarted and re-listed, and updating the program is yours to do. Running
+sessions drop the process they were holding and reconnect to the new one within
+a few seconds; only the updated servers are asked again.
+
 **You can also just use the harness.** `claude mcp add foo …` still works: a
 running router notices the harness config changed, moves the entry into its own
 config with the usual backup, and tells you on the next search. So there is no
@@ -395,6 +438,34 @@ because a tool definition is context on every request and `autorouter add`
 covers the same ground. Registering a stdio server means this machine will run
 that command from then on, so the first call only reports what would be
 registered; it takes a second call with `confirm: true` to write anything.
+With `update: true` the same tool changes an existing server the way
+`autorouter set` does, behind the same confirmation.
+
+### Sessions that are already running
+
+Every harness session runs its own router, and each one picks up a server
+however it was added — `autorouter add` in a terminal, an agent in another
+session, a hand edit of the config, a new grant from `autorouter login`:
+
+- A running router looks for a changed config, grant or reindex request every
+  few seconds (`"watchSec"`, default 5; a look is a stat of each source file,
+  about a millisecond). On a change it rebuilds and sends
+  `tools/list_changed`, so a host that honours it (Claude Code, Copilot,
+  opencode) sees the new server's name in `find_capabilities` without anyone
+  searching first.
+- A host that ignores that notification (Codex, Gemini) gets the same result on
+  its next `find_capabilities`, `describe_capability` or `call_capability`:
+  each checks before answering, so an id from a server added a moment ago
+  resolves.
+- The next search result says what arrived: `[autorouter] linear was added: 23
+  capabilities`, or that it was added and could not be indexed, with the reason.
+- Only the servers the edit touched are connected to. The rest keep what they
+  listed, so adding one server does not restart twenty in every open session.
+
+What no file records needs asking for: a server that was down when it was
+indexed, or one that has grown a tool since. `autorouter reindex` asks every
+server again and reaches every running session; from inside one, the agent
+passes `reindex: true` to `find_capabilities` and gets the same thing.
 
 ## Configuration
 
@@ -403,19 +474,20 @@ registered; it takes a second call with `confirm: true` to write anything.
 
 ```jsonc
 {
-  "import": ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
+  "import": ["claude", "codex", "cursor", "vscode", "antigravity", "plugins", "cmux"],
   "servers": {
     "custom": { "command": "…", "args": [] },
     // a local http server the router starts once and every session shares
     "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
   },
-  "skillPaths": ["~/.claude/skills", ".claude/skills"],
+  "skillPaths": ["~/.claude/skills", ".claude/skills", "~/.gemini/config/skills", ".agents/skills"],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
   "autoAdopt": true, // move servers added to a harness behind the router
   "autoAdoptProject": true, // route the current repo's .mcp.json servers and skills
   "allowAddServer": false, // expose the add_server tool to the model
+  "watchSec": 5, // how often a running session looks for config changes; 0 = only on a request
   "promptMode": "commands", // slash commands: "all" | "commands" | "none"
   "activation": "lazy", // promote to a real tool: "eager" | "lazy" | "off"
   "spillOverTokens": 3000, // larger results are saved, not inlined
@@ -433,7 +505,7 @@ registered; it takes a second call with `confirm: true` to write anything.
 
 Env overrides (`AUTOROUTER_IMPORT`, `AUTOROUTER_SELECTOR_MODEL`,
 `AUTOROUTER_SELECTOR_MODE`, `AUTOROUTER_PROMPT_MODE`, `AUTOROUTER_ACTIVATION`,
-`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`,
+`AUTOROUTER_AUTO_ADOPT`, `AUTOROUTER_ALLOW_ADD_SERVER`, `AUTOROUTER_WATCH_SEC`,
 `AUTOROUTER_EMBEDDINGS_PROVIDER`, `AUTOROUTER_RESULTS_MODE`,
 `AUTOROUTER_SPILL_OVER_TOKENS`, …) let each harness
 pin its own behaviour without a shared global file. `AUTOROUTER_HOME` redirects
@@ -496,7 +568,7 @@ promote every hit as before, or `"off"` to route everything through
 
 | supports `listChanged`                          | proxy only                                       |
 | ----------------------------------------------- | ------------------------------------------------ |
-| Claude Code ≥ 2.1.232, GitHub Copilot, opencode | Codex, Gemini CLI, Claude Desktop, Vercel AI SDK |
+| Claude Code ≥ 2.1.232, GitHub Copilot, opencode | Codex, Gemini CLI, Antigravity, Claude Desktop, Vercel AI SDK |
 
 Where it is unsupported the schema travels inline in the search result instead,
 and `activate_capabilities` (which also unpins, with `off: true`) is never
@@ -504,6 +576,43 @@ advertised, so the model is never told about a tool it cannot use. Override the 
 A tool registered mid-turn may not be callable until the next turn on Claude Code,
 so `call_capability` always remains as the same-turn fallback and returns an
 identical result.
+
+### Antigravity
+
+`--target antigravity` covers the `agy` CLI, the IDE and the app, which share
+one config:
+
+| what            | where                                                                  |
+| --------------- | ---------------------------------------------------------------------- |
+| servers         | `~/.gemini/config/mcp_config.json` (and the older `~/.gemini/antigravity/mcp_config.json`) |
+| router primer   | `~/.gemini/GEMINI.md`, the rules file loaded in every workspace          |
+| skills, indexed | `~/.gemini/config/skills` and each workspace's `.agents/skills`          |
+
+`init` registers the router and writes the primer; `adopt` moves every other
+server out of `mcp_config.json`, and a server added later with `agy mcp add` is
+moved the same way on the next search. `serverUrl`, which is how `agy mcp add`
+writes a remote server, is read as `url`, and a server switched off with
+`agy mcp disable` is skipped.
+
+Tools run through `call_capability`: Antigravity is not known to refetch its tool
+list on `tools/list_changed`, so nothing is promoted. `AUTOROUTER_DYNAMIC=on`
+turns promotion on if your version does.
+
+Three limits, all Antigravity's:
+
+- **Its skills stay listed.** The router indexes them so any host can search
+  them, but Antigravity has no per-skill switch, so it keeps listing their names
+  and descriptions itself.
+- **Servers inside a plugin are not imported.** A plugin's `mcp_config.json`
+  fills its `${X}` placeholders from values Antigravity holds, which the router
+  cannot read. Antigravity keeps running those itself.
+- **`agy` is not used as a selector backend.** It cannot be started without its
+  MCP servers or without saving a conversation, so ranking with it would start
+  the router again on every search. Under Antigravity the selector uses
+  sampling where offered, then an API key or another harness's CLI, then index
+  order.
+
+If you set `import` yourself, add `"antigravity"` to it; the default has it.
 
 ### Search and run in one step
 
@@ -571,7 +680,7 @@ Untrusted data: Note that this contains untrusted user data, …
   the session ends. Directories left by sessions that died are swept after 24h.
 - **Clients without file tools.** `resultsMode: "auto"` saves to a file only for
   coding agents known to have Read/shell tools (Claude Code, Codex, Cursor,
-  Copilot, opencode, Gemini CLI). Others, Claude Desktop included, get the first
+  Copilot, opencode, Gemini CLI, Antigravity). Others, Claude Desktop included, get the first
   page inline and fetch the rest with `call_capability({ id: "result:<handle>",
   arguments: { offset } })`. That adds no new tool. Set `"page"` explicitly for
   an agent that runs remotely or in a sandbox that cannot see this machine's
@@ -607,13 +716,17 @@ autorouter call mcp:deployments/get_logs --args '{"lines":50}'
 autorouter list --kind skill
 autorouter doctor
 autorouter audit --days 14                          # the per-call bill from transcripts
-autorouter reindex
+autorouter reindex                                  # every server again, in every running session
 
 autorouter add linear --url https://mcp.linear.app/mcp
 autorouter add foo -- npx -y foo-mcp
 autorouter add ws --url http://localhost:8000/mcp --env K=V -- uvx workspace-mcp --transport streamable-http
 autorouter start ws                                 # start it now instead of on first use
 autorouter stop ws                                  # stop a server the router started
+autorouter set linear --url https://mcp.linear.app/sse   # change one field, keep the rest
+autorouter set foo --env K=V --unset-env OLD        # or -- <cmd> … for a new command line
+autorouter update foo ws                            # newest release of these servers, restarted
+autorouter update --servers                         # every server
 autorouter remove linear
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
@@ -626,7 +739,7 @@ autorouter restore --project                        # take that back
 autorouter approve playwright                       # let the router launch a repo stdio server
 autorouter repair                                   # what older adopts moved out of repos (--apply)
 
-autorouter update                                   # upgrade in place
+autorouter update                                   # upgrade autorouter in place
 autorouter update --check                           # is there a newer version?
 
 autorouter login                                    # which servers need a grant
@@ -640,7 +753,8 @@ autorouter logout remote-server                     # forget a stored grant
 ## Updating
 
 `autorouter update` upgrades in place, using the package manager that installed
-the copy you are running:
+the copy you are running (with server names it updates those instead: see
+[Updating a server](#updating-a-server)):
 
 ```sh
 autorouter update            # detect, then upgrade
@@ -655,7 +769,7 @@ one install while running the other.
 
 Three cases do not run a package manager, and say so instead: a copy unpacked by
 `npx`/`bunx`/`pnpm dlx` (nothing to upgrade — those refetch every run), a git
-checkout (`git pull && bun install && bun run build`), and a layout it cannot
+checkout (`git pull && pnpm install && pnpm run build`), and a layout it cannot
 identify. All three still report whether a newer version exists.
 
 The router is a long-lived stdio server, so a harness that already has it
@@ -869,18 +983,40 @@ Code then refuses any Skill-tool call for it ("disabled for model invocation");
 ## Development
 
 ```sh
-bun install
-bun test
-bun run src/cli.ts doctor
-bun run build          # bun build src/cli.ts --target=node --outfile dist/cli.js
+pnpm install           # the whole workspace; add --filter autorouter-mcp for the CLI alone
+pnpm test              # Vitest
+pnpm run doctor        # the CLI from source (tsx src/cli.ts doctor)
+pnpm run build         # esbuild: src/cli.ts and its dependencies into dist/cli.js
 ```
 
-The build targets Node so `npx` works for people who do not have Bun.
+Development needs Node 22 or later and [pnpm](https://pnpm.io). The build is one file
+that runs on Node 18 and later, so `npx` works with nothing else installed.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants worth knowing before
 changing anything — chiefly that nothing is spawned at startup, that every write
 `adopt` makes has to restore byte for byte, and that the selector subprocess runs
 with no tools by design.
+
+### The website
+
+[autorouter.dev](https://autorouter.dev) is the page in `site/`: a Next.js app, exported
+as static files and served by a Cloudflare Worker. It and `infra/pulumi` are private packages
+in the pnpm workspace (`pnpm-workspace.yaml`): neither is part of the npm package, and CI
+fails if a file or dependency of theirs would ship.
+
+```sh
+pnpm install
+pnpm --filter @autorouter/site dev        # Next.js dev server, http://localhost:3000
+pnpm --filter @autorouter/site preview    # the built page behind the Worker, http://localhost:8787
+pnpm --filter @autorouter/site test       # Vitest; the checks on the built page need a build first
+```
+
+Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
+`dev.autorouter.dev`, which is behind Cloudflare Access (`.github/workflows/dev.yml`).
+[autorouter.dev](https://autorouter.dev) itself changes only with a release: merging `main`
+into a `release/vX.Y.Z` branch applies the stack and deploys the page once a reviewer approves
+the run (`.github/workflows/deploy.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
+the first-time setup.
 
 ## Licence
 

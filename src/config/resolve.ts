@@ -4,6 +4,7 @@ import { homeDir, absPath, readJson, claudeInstall, claudeSettingsPath, type Cla
 import { loadClaude } from "./adapters/claude.ts";
 import { loadCursor, loadVscode } from "./adapters/cursor.ts";
 import { loadCodex } from "./adapters/codex.ts";
+import { antigravityConfigPaths, loadAntigravity } from "./adapters/antigravity.ts";
 import { installedPluginsPath, loadPluginServers } from "./adapters/plugins.ts";
 import { cmuxSocketPath, loadCmux } from "./adapters/cmux.ts";
 import { isSelfReference, normalizeServer, specKey } from "./adapters/shared.ts";
@@ -51,6 +52,8 @@ function harnessSources(name: string, cwd: string, install: ClaudeInstall): stri
       return [join(home, ".vscode", "mcp.json"), join(cwd, ".vscode", "mcp.json")];
     case "codex":
       return [join(home, ".codex", "config.toml"), join(cwd, ".codex", "config.toml")];
+    case "antigravity":
+      return antigravityConfigPaths();
     case "plugins":
       return [installedPluginsPath(install)];
     case "cmux":
@@ -123,6 +126,7 @@ export async function resolveConfig(
     cursor: () => loadCursor(cwd),
     vscode: () => loadVscode(cwd),
     codex: () => loadCodex(cwd),
+    antigravity: () => loadAntigravity(),
     plugins: () => loadPluginServers(install),
     cmux: () => loadCmux(),
   };
@@ -191,6 +195,10 @@ function applyEnvOverrides(config: RouterConfig): void {
   if (env.AUTOROUTER_EMBEDDINGS_MODEL) config.embeddings.model = env.AUTOROUTER_EMBEDDINGS_MODEL;
   if (env.AUTOROUTER_RESULTS_MODE) {
     config.resultsMode = env.AUTOROUTER_RESULTS_MODE as RouterConfig["resultsMode"];
+  }
+  if (env.AUTOROUTER_WATCH_SEC) {
+    const n = Number.parseFloat(env.AUTOROUTER_WATCH_SEC);
+    if (Number.isFinite(n) && n >= 0) config.watchSec = n;
   }
   if (env.AUTOROUTER_SPILL_OVER_TOKENS) {
     const n = Number.parseInt(env.AUTOROUTER_SPILL_OVER_TOKENS, 10);

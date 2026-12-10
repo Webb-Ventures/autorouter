@@ -1,0 +1,10 @@
+name: autorouter
+description: autorouter.dev's Cloudflare account, the only infrastructure it has
+runtime:
+  name: nodejs
+  options:
+    packagemanager: pnpm
+    # TypeScript runs through tsx, as in mergepond/infra/pulumi.
+    typescript: false
+    nodeargs: --import tsx
+main: src/index.ts

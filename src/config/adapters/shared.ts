@@ -20,6 +20,8 @@ export type RawServer = {
   env?: Record<string, string>;
   cwd?: string;
   url?: string;
+  /** Antigravity's spelling of `url`, and the one `agy mcp add` writes. */
+  serverUrl?: string;
   headers?: Record<string, string>;
   type?: string;
   transport?: string;
@@ -82,7 +84,8 @@ function expandHeaders(m: Record<string, string> | undefined): Record<string, st
 
 /**
  * Normalizes the several near-identical server shapes (Claude's mcpServers,
- * Cursor's mcpServers, VS Code's servers, Codex's [mcp_servers.*]) into one.
+ * Cursor's mcpServers, VS Code's servers, Codex's [mcp_servers.*], Antigravity's
+ * mcpServers with `serverUrl`) into one.
  * Returns null when the entry is too malformed to launch.
  */
 export function normalizeServer(
@@ -96,13 +99,14 @@ export function normalizeServer(
   // ChatGPT desktop app itself, which the Codex app registers as `cua_repl`.
   const disabled = raw.disabled === true || raw.enabled === false;
 
-  if (raw.url) {
+  const url = raw.url || raw.serverUrl;
+  if (url) {
     return {
       name,
       origin,
       disabled,
       transport: "http",
-      url: expandEnv(raw.url),
+      url: expandEnv(url),
       headers: expandHeaders(raw.headers),
       oauth: oauthSettings(raw.oauth),
       // Only the router's own config may name a command to run. An http entry
@@ -238,7 +242,7 @@ export function isSelfReference(entry: ServerEntry): boolean {
     const base = (raw.split("/").pop() ?? raw).toLowerCase();
     const stem = base.replace(/\.(ts|js|mjs|cjs)$/, "");
     if (stem === "autorouter" || stem === "autorouter-mcp" || stem === "mcp-router") return true;
-    // "npx autorouter serve" / "bun run .../autorouter/src/cli.ts"
+    // "npx autorouter serve" / "tsx .../autorouter/src/cli.ts"
     if (stem === "cli" || stem === "index") {
       const dirs = raw.toLowerCase().split("/");
       if (dirs.some((d) => d === "autorouter" || d === "autorouter-mcp" || d === "auto-select-plugin")) {
