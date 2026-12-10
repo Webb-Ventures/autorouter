@@ -4,9 +4,9 @@
 #   open-release-branch.sh <version> <base-sha>
 #   open-release-branch.sh --dry-run <version> <base-sha>
 #
-# publish.yml runs on every push to release/v*, and creating a branch is a
-# push. A branch created at the old release's commit would be published as the
-# new version with none of the new code in it. So the branch gets one empty
+# The release workflows run on every push to release/v*, and creating a branch
+# is a push. A branch created at the old release's commit would be published as
+# the new version with none of the new code in it. So the branch gets one empty
 # commit whose message carries [skip ci], which GitHub reads on the pushed head
 # commit and starts no push workflow for. The release then runs once: on the
 # push that merging the pull request makes.
@@ -14,12 +14,12 @@
 # The commit is made with commit-tree and pushed by sha, so no checkout or
 # working tree changes, whichever branch this is run from.
 #
-# After the push it watches for a Publish run on the branch anyway, and cancels
-# one if it appears: an unintended publish cannot be taken back once npm has it.
+# After the push it watches for any push-triggered run on the branch anyway, and
+# cancels what appears: an unintended publish cannot be taken back once npm has
+# it, and an unintended deploy is production.
 set -euo pipefail
 
 REPO="${REPO:-Webb-Ventures/autorouter}"
-WORKFLOW="${WORKFLOW:-publish.yml}"
 
 dry=no
 if [ "${1:-}" = "--dry-run" ]; then
@@ -56,13 +56,15 @@ echo "Created $branch at $commit."
 # A run shows up within a few seconds of a push when one is going to.
 for _ in 1 2 3 4 5 6; do
   sleep 5
-  run="$(gh run list -R "$REPO" --workflow "$WORKFLOW" --branch "$branch" --limit 1 \
-    --json databaseId --jq '.[0].databaseId // ""' 2>/dev/null || true)"
-  if [ -n "$run" ]; then
-    gh run cancel "$run" -R "$REPO" || true
-    echo "PUBLISH_STARTED=$run" >&2
-    echo "A $WORKFLOW run started on $branch and was cancelled. Check it before going on: gh run view $run -R $REPO" >&2
+  runs="$(gh run list -R "$REPO" --branch "$branch" --event push --limit 10 \
+    --json databaseId --jq '.[].databaseId' 2>/dev/null || true)"
+  if [ -n "$runs" ]; then
+    for run in $runs; do
+      gh run cancel "$run" -R "$REPO" || true
+      echo "RUN_STARTED=$run" >&2
+    done
+    echo "Creating $branch started the runs above; they were cancelled. Check each before going on: gh run view <id> -R $REPO" >&2
     exit 6
   fi
 done
-echo "No $WORKFLOW run started."
+echo "No workflow run started."

@@ -1,14 +1,15 @@
 ---
 name: release-pr
-description: Open a new release/vX.Y.Z branch and the pull request from main into it that carries the release, in Webb-Ventures/autorouter. Use when asked to cut a release, open the release PR, release a version, or "what would the next release ship?". Takes an optional version or bump (/release-pr, /release-pr minor, /release-pr 0.4.0). Not for moving staging to main: that is promote-pr.
+description: Open a new release/vX.Y.Z branch and the pull request from main into it that carries the release, in Webb-Ventures/autorouter. Use when asked to cut a release, open the release PR, release a version, or "what would the next release ship?". Takes an optional version or bump (/release-pr, /release-pr minor, /release-pr 0.4.0).
 ---
 
 # Release PR: main → release/vX.Y.Z
 
-A release goes out when something is pushed to a `release/vX.Y.Z` branch:
-`.github/workflows/publish.yml` takes the version from the branch name, writes
-it into the package, publishes, and tags. This skill sets that up as a pull
-request, so the release has a diff to read and a merge button to press:
+Work merges into `main`, and `main` is what dev runs. Production moves only
+when something is pushed to a `release/vX.Y.Z` branch: the release workflows
+take the version from the branch name, write it into the package, publish, tag,
+and deploy. This skill sets that push up as a pull request, so the release has
+a diff to read and a merge button to press:
 
 1. a new release branch, starting from the commit on `main` that the last
    release was cut from;
@@ -18,8 +19,8 @@ request, so the release has a diff to read and a merge button to press:
 **Merging that pull request is the release.** The merge is the push that
 publishes. So this skill opens the pull request and stops; it never merges it.
 
-It releases what is on `main`. If the changes are still on `staging`, they are
-not in this release: `/promote-pr` comes first, and has to be merged.
+It releases what is on `main` and nothing else. A change still in an open pull
+request is not in this release until that is merged.
 
 ## Run procedure
 
@@ -57,34 +58,44 @@ not in this release: `/promote-pr` comes first, and has to be merged.
    ```
 
    Use the script rather than `git push origin <sha>:refs/heads/release/…`.
-   Creating a branch is a push, and a plain one would start `publish.yml` on
-   the old code and publish it under the new version number. The script puts
-   one empty `[skip ci]` commit on the branch so that no workflow starts, then
-   watches for a Publish run anyway and cancels one if it appears.
+   Creating a branch is a push, and a plain one would start the release
+   workflows on the old code and publish it under the new version number. The
+   script puts one empty `[skip ci]` commit on the branch so that no workflow
+   starts, then watches for a run anyway and cancels any that appears.
 
    Exit 6 means a run did start and was cancelled. Stop there: open no pull
-   request, give the user the run's URL, and check whether anything reached npm
-   (`npm view autorouter-mcp versions --json | tail -5`).
+   request, give the user each run's URL, and check whether anything reached
+   npm (`npm view autorouter-mcp versions --json | tail -5`).
 
    `--dry-run` as the first argument shows what would be pushed.
 
 4. **Build the body.** First the table of what ships:
 
    ```
-   BASE=<BASE> HEAD=origin/main .claude/skills/promote-pr/scripts/prs-between.sh > /tmp/release-table.md
+   BASE=<BASE> .claude/skills/release-pr/scripts/prs-between.sh > /tmp/release-table.md
    ```
 
-   The script lives with `promote-pr` and is shared. Promotions themselves
-   (pull requests from `staging`) are left out of the table; the pull requests
-   they carried are listed instead. `UNMATCHED` lines on stderr are commits on
+   Rows are oldest merge first. `UNMATCHED` lines on stderr are commits on
    `main` with no pull request behind them: they ship too, so tell the user and
    append them under the table as short SHA and subject.
 
-   Then write `/tmp/release-body.md`: one line saying what merging does, a
-   blank line, and that table.
+   Then find out what the merge will start, rather than assume it. The
+   workflows change, and the ones that run are `main`'s, because that is what
+   the release branch becomes:
+
+   ```
+   git grep -l 'release/v' origin/main -- .github/workflows
+   ```
+
+   Read each one's `on:` block and jobs for what a push to `release/v*` does
+   (publish to npm and the MCP registry, tag, deploy the production site, apply
+   production infrastructure).
+
+   Write `/tmp/release-body.md`: one line saying what merging does, from what
+   you just read, a blank line, and the table.
 
    ```markdown
-   Merging this publishes **v0.3.9** to npm and the MCP registry and tags it. Use a merge commit.
+   Merging this publishes **v0.3.9** to npm and the MCP registry, tags it, and deploys production. Use a merge commit.
 
    | PR | Title | Author |
    | --- | --- | --- |
@@ -119,13 +130,13 @@ not in this release: `/promote-pr` comes first, and has to be merged.
 
 7. **Report:** the pull request's URL, the version, the last release it is
    counted from, how many pull requests it ships, and any `UNMATCHED` commits.
-   Say that merging it publishes, and that it should be a merge commit.
+   Say what merging it starts, and that it has to be a merge commit.
 
 ## What this skill leaves alone
 
 - **The merge.** It is the release, and npm versions and tags cannot be taken
   back. The user presses it.
-- **Version numbers in the code.** `publish.yml` writes the version into
+- **Version numbers in the code.** The publish workflow writes the version into
   `package.json`, `server.json` and `src/cli.ts` on the release branch. Do not
   bump them on `main` or in the pull request.
 - **`CHANGELOG.md`.** Releases here have gone out with the changes under
@@ -136,14 +147,14 @@ not in this release: `/promote-pr` comes first, and has to be merged.
 
 ## After the merge
 
-Merging pushes a merge commit to the release branch, and that push starts
-`publish.yml`. It has to be a merge commit, not a squash. The next release
+Merging pushes a merge commit to the release branch, and that push starts the
+release workflows. It has to be a merge commit, not a squash. The next release
 starts from the newest commit that `main` and this release's tag share; a
 squash puts the changes on the release branch under a new commit, the two share
 nothing newer than this release's own base, and the next release pull request
 lists all of this one's changes again.
 
-To follow it: `gh run list -R Webb-Ventures/autorouter --workflow publish.yml --limit 3`.
+To follow it: `gh run list -R Webb-Ventures/autorouter --branch release/v<VERSION> --limit 5`.
 If it fails partway, `RELEASING.md` says what each kind of failure needs; in
 every case the fix is pushed to the same release branch, never a new version
 for a release npm has not accepted yet.

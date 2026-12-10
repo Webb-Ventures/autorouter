@@ -2,8 +2,7 @@
 # Lists the pull requests whose commits are on HEAD but not on BASE: what a
 # pull request from HEAD into BASE would carry.
 #
-#   prs-between.sh                              # origin/main..origin/staging (a promotion)
-#   BASE=<sha> HEAD=origin/main prs-between.sh  # what a release carries
+#   BASE=<sha> prs-between.sh    # what main has past <sha>: what a release carries
 #
 # A merged PR's mergeCommit oid is a commit in BASE..HEAD however it was merged,
 # so intersecting the two gives the set with one API call rather than one per
@@ -14,16 +13,20 @@
 #         --tsv gives `number<TAB>author<TAB>title` rows instead.
 # stderr: an `UNMATCHED` line per commit that belongs to no PR (a direct push).
 #
+# Exit 2: BASE was not given.
 # Exit 3: the range is empty, so there is nothing to open a pull request for.
 set -euo pipefail
 
 REPO="${REPO:-Webb-Ventures/autorouter}"
-BASE="${BASE:-origin/main}"
-HEAD="${HEAD:-origin/staging}"
-# Pull requests between the long-lived branches (staging into main, main back
-# into staging) are how commits travel, not changes in themselves. Their commits
-# count as accounted for; the rows are the PRs they carried.
-CARRIERS="${CARRIERS:-staging main}"
+if [ -z "${BASE:-}" ]; then
+  echo "BASE is required: the commit the last release was cut from (release-plan.sh prints it)." >&2
+  exit 2
+fi
+HEAD="${HEAD:-origin/main}"
+# A pull request whose head is a long-lived branch (main merged into a release
+# branch, say) is how commits travel, not a change in itself. Its commits count
+# as accounted for; the rows are the PRs it carried.
+CARRIERS="${CARRIERS:-main}"
 
 format=table
 if [ "${1:-}" = "--tsv" ]; then
