@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, stat, readFile, readdir, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -118,34 +120,38 @@ describe("oauth token store", () => {
 
 describe("a server with no OAuth", () => {
   type Extra = (path: string, origin: string) => Response | undefined;
-  const servers: Array<{ stop(force?: boolean): unknown }> = [];
-  afterEach(() => {
-    for (const s of servers.splice(0)) s.stop(true);
-  });
+  const servers: Server[] = [];
+  const stopAll = () => {
+    for (const s of servers.splice(0)) {
+      s.closeAllConnections();
+      s.close();
+    }
+  };
+  afterEach(stopAll);
 
   /** Answers `initialize` with no credentials and 404s everything else, as Workspace MCP's legacy mode does. */
-  function plain(extra?: Extra) {
+  async function plain(extra?: Extra) {
     const seen: string[] = [];
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(req) {
-        const { pathname, origin } = new URL(req.url);
-        seen.push(`${req.method} ${pathname}`);
-        const special = extra?.(pathname, origin);
-        if (special) return special;
-        if (pathname === "/mcp" && req.method === "POST") {
-          return Response.json({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "plain", version: "0" } },
-          });
-        }
-        return new Response("not found", { status: 404 });
-      },
+    const server = createServer(async (req, res) => {
+      const origin = `http://${req.headers.host}`;
+      const { pathname } = new URL(req.url ?? "/", origin);
+      seen.push(`${req.method} ${pathname}`);
+      req.resume();
+      const answer =
+        extra?.(pathname, origin) ??
+        (pathname === "/mcp" && req.method === "POST"
+          ? Response.json({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "plain", version: "0" } },
+            })
+          : new Response("not found", { status: 404 }));
+      res.writeHead(answer.status, Object.fromEntries(answer.headers));
+      res.end(Buffer.from(await answer.arrayBuffer()));
     });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
     servers.push(server);
-    const url = `http://127.0.0.1:${server.port}/mcp`;
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
     const entry = normalizeServer("plain", { url }, "config") as Extract<
       NonNullable<ReturnType<typeof normalizeServer>>,
       { transport: "http" }
@@ -155,7 +161,7 @@ describe("a server with no OAuth", () => {
 
   async function login(raw: Record<string, unknown>) {
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(join(cwd, ".autorouter.json"), JSON.stringify({ import: [], servers: { plain: raw } }));
+    await writeFile(join(cwd, ".autorouter.json"), JSON.stringify({ import: [], servers: { plain: raw } }));
     const prevCfg = process.env.AUTOROUTER_CONFIG;
     delete process.env.AUTOROUTER_CONFIG;
     try {
@@ -167,7 +173,7 @@ describe("a server with no OAuth", () => {
   }
 
   test("login says there is nothing to log in to, instead of asking for an OAuth app", async () => {
-    const { url } = plain();
+    const { url } = await plain();
     const result = await login({ url });
     expect(result.ok).toBe(true);
     expect(result.message).toContain("does not use OAuth");
@@ -178,7 +184,7 @@ describe("a server with no OAuth", () => {
   });
 
   test("a configured client does not send the browser to an /authorize that is not there", async () => {
-    const { url } = plain();
+    const { url } = await plain();
     const result = await login({ url, oauth: { clientId: "abc.apps.example" } });
     expect(result.ok).toBe(true);
     expect(result.message).toContain("does not use OAuth");
@@ -186,7 +192,7 @@ describe("a server with no OAuth", () => {
   });
 
   test("a server that wants a grant is not mistaken for one", async () => {
-    const { entry, seen } = plain((path) =>
+    const { entry, seen } = await plain((path) =>
       path === "/mcp" ? new Response("unauthorized", { status: 401 }) : undefined,
     );
     expect(await usesNoOAuth(entry)).toBe(false);
@@ -195,7 +201,7 @@ describe("a server with no OAuth", () => {
   });
 
   test("published authorization metadata means there is something to log in to", async () => {
-    const { entry } = plain((path, origin) =>
+    const { entry } = await plain((path, origin) =>
       path === "/.well-known/oauth-authorization-server"
         ? Response.json({
             issuer: origin,
@@ -209,15 +215,15 @@ describe("a server with no OAuth", () => {
   });
 
   test("so does an /authorize endpoint with no metadata in front of it", async () => {
-    const { entry } = plain((path) =>
+    const { entry } = await plain((path) =>
       path === "/authorize" ? new Response("missing client_id", { status: 400 }) : undefined,
     );
     expect(await usesNoOAuth(entry)).toBe(false);
   });
 
   test("an unreachable server is left for the normal flow to report", async () => {
-    const { entry } = plain();
-    for (const s of servers.splice(0)) s.stop(true);
+    const { entry } = await plain();
+    stopAll();
     expect(await usesNoOAuth(entry)).toBe(false);
   });
 });
