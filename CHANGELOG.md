@@ -89,6 +89,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `autorouter login` on an http server that has no OAuth at all (Workspace MCP in
   its default mode) says so, instead of asking for a hand-registered OAuth app
   or opening a browser on an `/authorize` that returns 404.
+- `autorouter login` on a server whose address does not answer (a plugin still
+  holding its placeholder host until its setup is run) says the host could not
+  be reached, instead of asking for a hand-registered OAuth app.
 - `autorouter login` starts a server the router manages before asking what it
   supports, and restarts it when its `start` block changed, so turning on a
   server's OAuth mode in `start.env` and logging in is one step.

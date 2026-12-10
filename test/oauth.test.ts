@@ -19,7 +19,7 @@ import {
   clearScopeChallenge,
 } from "../src/config/oauth.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
-import { chooseScopes, runLogin, summarizeScopes, usesNoOAuth } from "../src/cli/login.ts";
+import { chooseScopes, probeOAuth, runLogin, summarizeScopes, usesNoOAuth } from "../src/cli/login.ts";
 import { isReadOnlyScope, readOnlyScopes, requestableScopes } from "../src/config/scopes.ts";
 
 let home: string;
@@ -159,13 +159,13 @@ describe("a server with no OAuth", () => {
     return { url, entry, seen };
   }
 
-  async function login(raw: Record<string, unknown>) {
+  async function login(raw: Record<string, unknown>, opts: { force?: boolean } = {}) {
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
     await writeFile(join(cwd, ".autorouter.json"), JSON.stringify({ import: [], servers: { plain: raw } }));
     const prevCfg = process.env.AUTOROUTER_CONFIG;
     delete process.env.AUTOROUTER_CONFIG;
     try {
-      return await runLogin({ server: "plain", cwd });
+      return await runLogin({ server: "plain", cwd, ...opts });
     } finally {
       if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
       await rm(cwd, { recursive: true, force: true });
@@ -221,10 +221,33 @@ describe("a server with no OAuth", () => {
     expect(await usesNoOAuth(entry)).toBe(false);
   });
 
-  test("an unreachable server is left for the normal flow to report", async () => {
+  test("an unreachable server is neither: it is unreachable", async () => {
     const { entry } = await plain();
     stopAll();
     expect(await usesNoOAuth(entry)).toBe(false);
+    expect(await probeOAuth(entry)).toEqual({ unreachable: expect.any(String) });
+  });
+
+  test("a slow server is left for the normal flow, not called unreachable", async () => {
+    const { entry } = await plain();
+    const slow = (async () => {
+      throw Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+    }) as unknown as typeof fetch;
+    expect(await probeOAuth(entry, slow)).toBe("some");
+  });
+
+  /**
+   * A plugin that ships its address as a placeholder until its setup runs
+   * (Datadog's is `https://not-setup/v1/mcp`). The old answer was to go and
+   * register an OAuth app, which nothing about the situation called for.
+   */
+  test("login on a host that does not exist says so, and keeps the grant --force would replace", async () => {
+    await writeAuth("plain", { tokens: { access_token: "kept", token_type: "Bearer" } });
+    const result = await login({ url: "https://not-setup/v1/mcp" }, { force: true });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("could not reach https://not-setup/v1/mcp");
+    expect(result.message).not.toContain("dynamic client registration");
+    expect((await readAuth("plain")).tokens?.access_token).toBe("kept");
   });
 });
 
