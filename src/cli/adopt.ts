@@ -4,9 +4,8 @@ import { ensureDir, readText, writeText } from "../util/fs.ts";
 import { claudeInstall, defaultClaudeDir, homeDir, installLabel, stripJsonComments, type ClaudeInstall } from "../util/paths.ts";
 import { resolveConfig, type ResolvedConfig } from "../config/resolve.ts";
 import { upsertProjectServers, upsertServers } from "../config/write.ts";
-import { HARNESSES, type Harness } from "./init.ts";
+import type { Harness } from "./init.ts";
 import { isSelfReference, normalizeServer } from "../config/adapters/shared.ts";
-import { antigravityConfigPaths } from "../config/adapters/antigravity.ts";
 import {
   applyExtras,
   assertSettingsWritable,
@@ -110,7 +109,7 @@ export async function runAdopt(opts: {
       // First writer wins: the same server registered twice is one server.
       // `start` is dropped on the way: it means "run this command" only in the
       // router's own config, and a harness file must not be able to plant one.
-      target[name] ??= forRouterConfig(spec);
+      target[name] ??= stripStart(spec);
       delete entries[name];
     }
   };
@@ -264,6 +263,9 @@ export async function runAdopt(opts: {
   return { plans, extras, backup: backupPath, notes };
 }
 
+/** The harnesses that hold MCP server registrations of their own. */
+const HARNESSES: Harness[] = ["claude", "codex", "cursor", "vscode"];
+
 /**
  * Keeps the invariant that a harness config holds no downstream servers.
  *
@@ -394,10 +396,6 @@ function jsonSites(harness: Harness, cwd: string, install: ClaudeInstall): JsonS
       return [
         { file: join(homeDir(), ".vscode", "mcp.json"), section: "servers", path: ["servers"] },
       ];
-    case "antigravity":
-      // Both locations, since an install that predates `config/` still reads
-      // the older one. A file that does not exist is skipped by the caller.
-      return antigravityConfigPaths().map((file) => ({ file, section: "mcpServers", path: ["mcpServers"] }));
     default:
       return [];
   }
@@ -413,17 +411,8 @@ function serversBehind(patterns: string[]): string[] {
   return out;
 }
 
-/**
- * A harness's entry as the router's own config should hold it.
- *
- * `start` is dropped (see `apply`). Antigravity's `serverUrl` becomes `url`,
- * the one spelling the rest of the router — `set`, `login`, `update` — reads
- * and writes; left as it was, the entry would still connect but could not be
- * edited by any of them.
- */
-function forRouterConfig(spec: any): any {
-  if (!spec || typeof spec !== "object") return spec;
-  const { start: _dropped, serverUrl, ...rest } = spec;
-  if (typeof serverUrl !== "string" || !serverUrl) return rest;
-  return rest.url ? rest : { url: serverUrl, ...rest };
+function stripStart(spec: any): any {
+  if (!spec || typeof spec !== "object" || !("start" in spec)) return spec;
+  const { start: _dropped, ...rest } = spec;
+  return rest;
 }

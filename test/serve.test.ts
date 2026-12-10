@@ -1,14 +1,14 @@
-import { test, expect, describe } from "vitest";
+import { test, expect, describe } from "bun:test";
 import { mkdtemp, mkdir, writeFile, rm, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tokensOf } from "../src/util/compact.ts";
-import { FIXTURE, SERVE, fake } from "./support.ts";
 
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
 
 /**
  * These spawn the real binary over a real stdio pipe. An in-process test cannot
@@ -30,13 +30,14 @@ async function connect(
       import: [],
       skillPaths: [],
       selector: { mode: "off" },
-      servers: { fake: fake() },
+      servers: { fake: { command: "bun", args: [FIXTURE] } },
       ...overrides,
     }),
   );
   const client = new Client({ name: clientName, version: clientVersion }, { capabilities: {} });
   const transport = new StdioClientTransport({
-    ...SERVE,
+    command: "bun",
+    args: ["run", CLI, "serve"],
     env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
     stderr: "ignore",
   });
@@ -55,13 +56,14 @@ async function connectWithConfig(clientName: string, clientVersion: string) {
       skillPaths: [],
       selector: { mode: "off" },
       allowAddServer: true,
-      servers: { fake: fake() },
+      servers: { fake: { command: "bun", args: [FIXTURE] } },
     }),
   );
   const client = new Client({ name: clientName, version: clientVersion }, { capabilities: {} });
   await client.connect(
     new StdioClientTransport({
-      ...SERVE,
+      command: "bun",
+      args: ["run", CLI, "serve"],
       env: { ...process.env, AUTOROUTER_CONFIG: configPath, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
       stderr: "ignore",
     }),
@@ -423,14 +425,15 @@ describe("slash commands via MCP prompts", () => {
         import: [],
         skillPaths: [join(dir, "skills")],
         selector: { mode: "off" },
-        servers: { fake: fake() },
+        servers: { fake: { command: "bun", args: [FIXTURE] } },
         ...overrides,
       }),
     );
     const client = new Client({ name: "claude-code", version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        ...SERVE,
+        command: "bun",
+        args: ["run", CLI, "serve"],
         env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -511,7 +514,7 @@ describe("adding a server from inside a session", () => {
     try {
       const res: any = await client.callTool({
         name: "add_server",
-        arguments: { name: "second", ...fake() },
+        arguments: { name: "second", command: "bun", args: [FIXTURE] },
       });
       const text = res.content[0].text as string;
       expect(text).toContain("Confirmation required");
@@ -526,52 +529,17 @@ describe("adding a server from inside a session", () => {
     }
   }, 30_000);
 
-  /**
-   * Changing a server is gated like registering one: the first call shows what
-   * would change (by field name, never by value) and what would then run.
-   */
-  test("add_server with update: true changes an entry only after confirm, keeping the rest of it", async () => {
-    const { client, cleanup, configPath } = await connectWithConfig("claude-code", "2.1.240");
-    try {
-      const args = { name: "fake", update: true, env: { TOKEN: "s3cret-value" } };
-      const asked: any = await client.callTool({ name: "add_server", arguments: args });
-      const text = asked.content[0].text as string;
-      expect(text).toContain('Confirmation required before changing "fake"');
-      expect(text).toContain("Changes: env.TOKEN");
-      expect(text).toContain(FIXTURE);
-      expect(text).not.toContain("s3cret-value");
-      expect(JSON.parse(await readFile(configPath, "utf8")).servers.fake.env).toBeUndefined();
-
-      const done: any = await client.callTool({ name: "add_server", arguments: { ...args, confirm: true } });
-      expect(done.isError).toBeFalsy();
-      expect(done.content[0].text).not.toContain("s3cret-value");
-      expect(JSON.parse(await readFile(configPath, "utf8")).servers.fake).toEqual({
-        ...fake(),
-        env: { TOKEN: "s3cret-value" },
-      });
-
-      const missing: any = await client.callTool({
-        name: "add_server",
-        arguments: { name: "nobody", update: true, url: "https://x.example/mcp", confirm: true },
-      });
-      expect(missing.isError).toBe(true);
-      expect(missing.content[0].text).toContain('No server named "nobody"');
-    } finally {
-      await cleanup();
-    }
-  }, 60_000);
-
   test("add_server registers and the new tools are immediately findable", async () => {
     const { client, cleanup, configPath } = await connectWithConfig("claude-code", "2.1.240");
     try {
       const res: any = await client.callTool({
         name: "add_server",
-        arguments: { name: "second", ...fake("--second"), confirm: true },
+        arguments: { name: "second", command: "bun", args: [FIXTURE, "--second"], confirm: true },
       });
       expect(res.isError).toBeFalsy();
 
       const written = JSON.parse(await readFile(configPath, "utf8"));
-      expect(written.servers.second).toEqual(fake("--second"));
+      expect(written.servers.second).toEqual({ command: "bun", args: [FIXTURE, "--second"] });
 
       const found: any = await client.callTool({
         name: "find_capabilities",
@@ -615,7 +583,8 @@ describe("auto-adopt inside a running server", () => {
     const client = new Client({ name: "claude-code", version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        ...SERVE,
+        command: "bun",
+        args: ["run", CLI, "serve"],
         env: { ...process.env, AUTOROUTER_CONFIG: configPath, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -625,7 +594,7 @@ describe("auto-adopt inside a running server", () => {
       // What `claude mcp add` does, with nothing else involved.
       await writeFile(
         claudeConfig,
-        JSON.stringify({ mcpServers: { late: fake() } }),
+        JSON.stringify({ mcpServers: { late: { command: "bun", args: [FIXTURE] } } }),
       );
 
       // Two searches: the first observes the config change and triggers the
@@ -640,7 +609,7 @@ describe("auto-adopt inside a running server", () => {
       const harness = JSON.parse(await readFile(claudeConfig, "utf8"));
       expect(harness.mcpServers).toEqual({});
       const router = JSON.parse(await readFile(configPath, "utf8"));
-      expect(router.servers.late).toEqual(fake());
+      expect(router.servers.late).toEqual({ command: "bun", args: [FIXTURE] });
     } finally {
       await client.close();
       await rm(dir, { recursive: true, force: true });
@@ -658,7 +627,8 @@ describe("servers added while a session is running", () => {
     });
     await client.connect(
       new StdioClientTransport({
-        ...SERVE,
+        command: "bun",
+        args: ["run", CLI, "serve"],
         env: {
           ...process.env,
           AUTOROUTER_CONFIG: join(dir, "autorouter.json"),
@@ -672,7 +642,7 @@ describe("servers added while a session is running", () => {
     return { client, listChanged: () => listChanged };
   }
 
-  const logged = (log: string) => ({ ...fake(), env: { FAKE_MCP_LAUNCH_LOG: log } });
+  const fake = (log: string) => ({ command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: log } });
   const config = (dir: string, servers: Record<string, unknown>) =>
     writeFile(
       join(dir, "autorouter.json"),
@@ -680,7 +650,7 @@ describe("servers added while a session is running", () => {
     );
   const lines = async (path: string) => (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
   async function until(what: () => boolean | Promise<boolean>, ms = 15_000): Promise<boolean> {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await what()) return true;
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (await what()) return true;
     return false;
   }
 
@@ -691,7 +661,7 @@ describe("servers added while a session is running", () => {
    */
   test("an idle session picks one up and tells the host its tools changed", async () => {
     const dir = await mkdtemp(join(tmpdir(), "autorouter-watch-"));
-    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
     const { client, listChanged } = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
     try {
       const find = async () =>
@@ -699,7 +669,7 @@ describe("servers added while a session is running", () => {
       expect(await find()).not.toContain("late");
       const before = listChanged();
 
-      await config(dir, { fake: logged(join(dir, "fake.log")), late: logged(join(dir, "late.log")) });
+      await config(dir, { fake: fake(join(dir, "fake.log")), late: fake(join(dir, "late.log")) });
       expect(await until(() => listChanged() > before)).toBe(true);
       // The name is how the model learns the server exists at all.
       expect(await find()).toContain("late");
@@ -723,12 +693,12 @@ describe("servers added while a session is running", () => {
 
   test("a host that never re-lists its tools still gets it on the next call, by id", async () => {
     const dir = await mkdtemp(join(tmpdir(), "autorouter-miss-"));
-    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
     // Codex ignores tools/list_changed; with the watch off, nothing but this
     // call can notice the edit.
     const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
     try {
-      await config(dir, { fake: logged(join(dir, "fake.log")), late: logged(join(dir, "late.log")) });
+      await config(dir, { fake: fake(join(dir, "fake.log")), late: fake(join(dir, "late.log")) });
       const res: any = await client.callTool({
         name: "call_capability",
         arguments: { id: "mcp:late/list_backups", arguments: {} },
@@ -743,11 +713,11 @@ describe("servers added while a session is running", () => {
 
   test("a server that was added but cannot start is reported, not silently absent", async () => {
     const dir = await mkdtemp(join(tmpdir(), "autorouter-broken-"));
-    await config(dir, { fake: logged(join(dir, "fake.log")) });
+    await config(dir, { fake: fake(join(dir, "fake.log")) });
     const { client } = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
     try {
       await config(dir, {
-        fake: logged(join(dir, "fake.log")),
+        fake: fake(join(dir, "fake.log")),
         broken: { command: "autorouter-no-such-binary" },
       });
       const res: any = await client.callTool({ name: "find_capabilities", arguments: { query: "list database backups" } });
@@ -761,7 +731,7 @@ describe("servers added while a session is running", () => {
   test("reindex: true asks every server again, here and in the other sessions", async () => {
     const dir = await mkdtemp(join(tmpdir(), "autorouter-reindex-"));
     const log = join(dir, "fake.log");
-    await config(dir, { fake: logged(log) });
+    await config(dir, { fake: fake(log) });
     const a = await session(dir, "codex-mcp-client", { AUTOROUTER_WATCH_SEC: "0" });
     const b = await session(dir, "claude-code", { AUTOROUTER_WATCH_SEC: "0.2" });
     try {
@@ -783,7 +753,7 @@ describe("servers added while a session is running", () => {
       const settled = await lines(log);
       const again: any = await a.client.callTool({ name: "find_capabilities", arguments: { query: "", reindex: true } });
       expect(again.content[0].text).toContain("not repeated");
-      await sleep(600);
+      await Bun.sleep(600);
       expect(await lines(log)).toBe(settled);
     } finally {
       await a.client.close();
@@ -804,14 +774,15 @@ describe("large results", () => {
         import: [],
         skillPaths: [],
         selector: { mode: "off" },
-        servers: { fake: fake() },
+        servers: { fake: { command: "bun", args: [FIXTURE] } },
         ...overrides,
       }),
     );
     const client = new Client({ name: clientName, version: "2.1.240" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        ...SERVE,
+        command: "bun",
+        args: ["run", CLI, "serve"],
         env: { ...process.env, AUTOROUTER_CONFIG: config, AUTOROUTER_CACHE_DIR: join(dir, "cache"), AUTOROUTER_HOME: dir },
         stderr: "ignore",
       }),
@@ -839,7 +810,7 @@ describe("large results", () => {
 
       // The session's results go when the client hangs up.
       await client.close();
-      await sleep(500);
+      await Bun.sleep(500);
       await expect(stat(path)).rejects.toThrow();
     } finally {
       await done();

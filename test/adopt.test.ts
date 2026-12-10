@@ -1,11 +1,10 @@
-import { test, expect, describe, beforeEach, afterEach } from "vitest";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, writeFile, mkdir, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { runAdopt, runRestore, runAutoAdopt } from "../src/cli/adopt.ts";
 import { parseAddSpec, runAdd, runRemove } from "../src/cli/add.ts";
 import { homeDir } from "../src/util/paths.ts";
-import { fake } from "./support.ts";
 
 let dir: string;
 let home: string;
@@ -287,8 +286,9 @@ describe("add", () => {
   }, 30_000);
 
   test("reports each slow step, in order, once the entry is saved", async () => {
+    const fixture = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
     const lines: string[] = [];
-    const res = await runAdd({ name: "fake", ...fake() }, dir, {
+    const res = await runAdd({ name: "fake", command: "bun", args: [fixture] }, dir, {
       onProgress: (line) => lines.push(line),
     });
     expect(res.ok).toBe(true);

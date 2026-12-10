@@ -4,7 +4,6 @@ import { homeDir, absPath, readJson, claudeInstall, claudeSettingsPath, type Cla
 import { loadClaude } from "./adapters/claude.ts";
 import { loadCursor, loadVscode } from "./adapters/cursor.ts";
 import { loadCodex } from "./adapters/codex.ts";
-import { antigravityConfigPaths, loadAntigravity } from "./adapters/antigravity.ts";
 import { installedPluginsPath, loadPluginServers } from "./adapters/plugins.ts";
 import { cmuxSocketPath, loadCmux } from "./adapters/cmux.ts";
 import { isSelfReference, normalizeServer, specKey } from "./adapters/shared.ts";
@@ -52,8 +51,6 @@ function harnessSources(name: string, cwd: string, install: ClaudeInstall): stri
       return [join(home, ".vscode", "mcp.json"), join(cwd, ".vscode", "mcp.json")];
     case "codex":
       return [join(home, ".codex", "config.toml"), join(cwd, ".codex", "config.toml")];
-    case "antigravity":
-      return antigravityConfigPaths();
     case "plugins":
       return [installedPluginsPath(install)];
     case "cmux":
@@ -126,7 +123,6 @@ export async function resolveConfig(
     cursor: () => loadCursor(cwd),
     vscode: () => loadVscode(cwd),
     codex: () => loadCodex(cwd),
-    antigravity: () => loadAntigravity(),
     plugins: () => loadPluginServers(install),
     cmux: () => loadCmux(),
   };

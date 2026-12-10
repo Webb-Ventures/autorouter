@@ -6,7 +6,6 @@ import {
   changedSources,
   getCatalog,
   isStale,
-  readRestarts,
   reindexRequested,
   requestReindex,
   saveCatalog,
@@ -173,7 +172,6 @@ export class Router {
     // The entry list is replaced too, or a server added since startup is
     // indexed and then fails to dispatch.
     this.pool.setEntries(resolved.servers);
-    this.pool.dropBegunBefore(await readRestarts());
   }
 
   /**

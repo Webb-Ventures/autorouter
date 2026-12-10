@@ -1,7 +1,7 @@
 {
   "name": "autorouter-mcp",
   "version": "0.1.0",
-  "description": "One search tool instead of every tool: an MCP capability router for Claude Code, Codex, Cursor, Antigravity and anything else that speaks MCP.",
+  "description": "One search tool instead of every tool: an MCP capability router for Claude Code, Codex, Cursor and anything else that speaks MCP.",
   "mcpName": "io.github.Webb-Ventures/autorouter",
   "license": "MIT",
   "author": "Webb Ventures",
@@ -21,7 +21,6 @@
     "claude-code",
     "codex",
     "cursor",
-    "antigravity",
     "context",
     "tools",
     "agent"
@@ -43,19 +42,16 @@
     "access": "public"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "serve": "tsx src/cli.ts serve",
-    "doctor": "tsx src/cli.ts doctor",
-    "test": "vitest run",
-    "prepublishOnly": "node scripts/build.mjs",
+    "build": "bun build src/cli.ts --target=node --outfile dist/cli.js",
+    "serve": "bun run src/cli.ts serve",
+    "doctor": "bun run src/cli.ts doctor",
+    "test": "bun test",
+    "prepublishOnly": "bun run build",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
-    "esbuild": "^0.28.2",
-    "tsx": "^4.23.15",
-    "typescript": "^5",
-    "vitest": "^5.1.2"
+    "@types/bun": "latest",
+    "typescript": "^5"
   },
   "peerDependencies": {
     "typescript": "^5"

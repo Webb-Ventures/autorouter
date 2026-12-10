@@ -1,4 +1,4 @@
-import { test, expect } from "vitest";
+import { test, expect } from "bun:test";
 import { stripPrimer } from "../src/cli/init.ts";
 
 const BLOCK = "<!-- autorouter -->\n## Capability router\n\nSearch first.\n<!-- /autorouter -->";

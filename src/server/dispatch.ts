@@ -43,8 +43,6 @@ function sameTarget(a: ServerEntry, b: ServerEntry): boolean {
 export class ConnectionPool {
   private clients = new Map<string, Promise<Client>>();
   private byName = new Map<string, ServerEntry>();
-  /** When each pooled connection was begun, to tell one that predates an update. */
-  private begun = new Map<string, number>();
 
   constructor(entries: ServerEntry[]) {
     for (const e of entries) this.byName.set(e.name, e);
@@ -105,7 +103,6 @@ export class ConnectionPool {
       return client;
     });
     this.clients.set(serverName, pending);
-    this.begun.set(serverName, Date.now());
     try {
       return await pending;
     } catch (err) {
@@ -164,22 +161,6 @@ export class ConnectionPool {
 
   async readResource(serverName: string, uri: string) {
     return this.request(serverName, (client) => client.readResource({ uri }));
-  }
-
-  /**
-   * Drops the connections begun before their server was last updated in place.
-   *
-   * `autorouter update <name>` fetches a newer release or restarts the server,
-   * and the entry is the same afterwards, so setEntries keeps the connection: a
-   * stdio one is the old process itself, and would go on answering with the old
-   * release for as long as the session lived.
-   */
-  dropBegunBefore(updated: Record<string, number>): void {
-    for (const [name, client] of this.clients) {
-      if ((this.begun.get(name) ?? 0) >= (updated[name] ?? 0)) continue;
-      this.clients.delete(name);
-      void client.then((c) => c.close()).catch(() => {});
-    }
   }
 
   /**

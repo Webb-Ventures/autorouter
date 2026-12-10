@@ -1,6 +1,5 @@
-import { test, expect, describe, beforeEach, afterEach } from "vitest";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, writeFile, mkdir, rm, readFile, readdir } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import {
@@ -19,8 +18,8 @@ import { catalogPath } from "../src/catalog/build.ts";
 import { runAdopt, runRestore, backupDir } from "../src/cli/adopt.ts";
 import { DEFAULT_CONFIG } from "../src/config/types.ts";
 import { runDoctor } from "../src/cli/doctor.ts";
-import { CLI, node } from "./support.ts";
 
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
 let home = "";
 let work = "";
@@ -254,9 +253,8 @@ describe("CLI", () => {
   const cli = (args: string[], env: Record<string, string> = {}) => {
     const base: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== "CLAUDE_CONFIG_DIR") base[k] = v;
-    const { command, args: argv } = node(CLI, ...args);
-    const r = spawnSync(command, argv, { cwd: work, env: { ...base, ...env }, encoding: "utf8" });
-    return { code: r.status, out: r.stdout + r.stderr };
+    const r = Bun.spawnSync(["bun", CLI, ...args], { cwd: work, env: { ...base, ...env } });
+    return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
   };
 
   test("adopt --all-claude-dirs --dry-run plans every install and changes nothing", async () => {

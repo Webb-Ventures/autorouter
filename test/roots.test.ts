@@ -1,14 +1,13 @@
-import { test, expect } from "vitest";
+import { test, expect } from "bun:test";
 import { mkdtemp, mkdir, writeFile, rm, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { SERVE } from "./support.ts";
 
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
 async function skill(root: string, name: string) {
   const dir = join(root, ".claude", "skills", name);
@@ -25,7 +24,7 @@ async function eventually(check: () => Promise<boolean>, ms = 10_000): Promise<b
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await check()) return true;
-    await sleep(150);
+    await Bun.sleep(150);
   }
   return false;
 }
@@ -60,7 +59,7 @@ test("serve follows roots/list and adopts that repo's skills", async () => {
   };
   delete env.CLAUDE_PROJECT_DIR;
   await client.connect(
-    new StdioClientTransport({ ...SERVE, env, cwd: spawnDir, stderr: "ignore" }),
+    new StdioClientTransport({ command: "bun", args: ["run", CLI, "serve"], env, cwd: spawnDir, stderr: "ignore" }),
   );
   try {
     expect(await eventually(async () => (await findText(client, "deploy alpha app")).includes("skill:alpha-deployer"))).toBe(true);

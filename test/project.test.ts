@@ -1,5 +1,4 @@
-import { test, expect, describe, beforeEach, afterEach } from "vitest";
-import { spawnSync } from "node:child_process";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, writeFile, mkdir, rm, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -229,8 +228,8 @@ describe("project adoption", () => {
 
   test("a created settings.local.json is kept out of git", async () => {
     await rm(join(repo, ".git"), { recursive: true });
-    const init = spawnSync("git", ["init", "-q", repo]);
-    if (init.status !== 0) return; // no git on this machine
+    const init = Bun.spawnSync(["git", "init", "-q", repo]);
+    if (init.exitCode !== 0) return; // no git on this machine
     await skill(repo, "deploy");
     // Hermetic git: a developer's global excludes (Claude Code adds
     // settings.local.json there) would make this pass without the router's help.
@@ -242,8 +241,8 @@ describe("project adoption", () => {
       await runProjectAdopt(repo);
       const exclude = await readFile(join(repo, ".git", "info", "exclude"), "utf8");
       expect(exclude).toContain("/.claude/settings.local.json");
-      const check = spawnSync("git", ["-C", repo, "check-ignore", "-q", ".claude/settings.local.json"]);
-      expect(check.status).toBe(0);
+      const check = Bun.spawnSync(["git", "-C", repo, "check-ignore", "-q", ".claude/settings.local.json"]);
+      expect(check.exitCode).toBe(0);
     } finally {
       if (saved.g === undefined) delete process.env.GIT_CONFIG_GLOBAL;
       else process.env.GIT_CONFIG_GLOBAL = saved.g;

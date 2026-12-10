@@ -34,8 +34,6 @@ export function catalogPath(cwd: string, install: ClaudeInstall = claudeInstall(
   return join(cacheDir(), `catalog-${slugOf(cwd, 60)}${suffix}-${hash}.json`);
 }
 
-type Reused = { entry: ServerEntry; capabilities: Capability[] };
-
 export type BuildOptions = {
   /**
    * A server the caller enumerated moments ago, whose capabilities stand in
@@ -45,7 +43,7 @@ export type BuildOptions = {
    * when the resolved entry is that same server under that same name, since
    * capability ids embed the name and dedupe may have renamed or folded it.
    */
-  reuse?: Reused | Reused[];
+  reuse?: { entry: ServerEntry; capabilities: Capability[] };
   /**
    * The build this one replaces, when the rebuild was set off by a changed
    * file rather than by age or by someone asking for it.
@@ -90,44 +88,6 @@ export async function requestReindex(): Promise<void> {
   await writeText(reindexStampPath(), `${Date.now()} ${process.pid} ${Math.random().toString(36).slice(2)}\n`);
 }
 
-/**
- * When each server was last updated in place: `autorouter update <name>`
- * fetched a newer release of it, or restarted it.
- *
- * Nothing about the entry changes when that happens, so neither the config's
- * fingerprint nor the entry itself can tell a running router that what the
- * server lists may have moved, or that the process it holds open is the old
- * one. Every catalog lists this file as a source for that reason. A reindex
- * request would carry the news too, but it makes every session ask every
- * server again for the sake of one.
- */
-export function restartsPath(): string {
-  return join(cacheDir(), "restarts.json");
-}
-
-export async function readRestarts(): Promise<Record<string, number>> {
-  try {
-    const parsed = JSON.parse((await readText(restartsPath())) ?? "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Records that `names` were just updated; entries older than a week are forgotten. */
-export async function markRestarted(names: string[]): Promise<void> {
-  if (!names.length) return;
-  const now = Date.now();
-  const kept = Object.entries(await readRestarts()).filter(
-    ([, at]) => typeof at === "number" && now - at < 7 * 24 * 60 * 60 * 1000,
-  );
-  await ensureDir(cacheDir());
-  await writeText(
-    restartsPath(),
-    `${JSON.stringify({ ...Object.fromEntries(kept), ...Object.fromEntries(names.map((n) => [n, now])) })}\n`,
-  );
-}
-
 export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions = {}): Promise<Catalog> {
   const { config, servers, cwd, configPath } = resolved;
   const capabilities: Capability[] = [];
@@ -137,12 +97,7 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   // out of date.
   // With no config yet, watch where one would be created: `autorouter add`
   // writes it there, and a running router has to notice.
-  const sourceFiles: string[] = [
-    configPath ?? routerConfigPath(null),
-    reindexStampPath(),
-    restartsPath(),
-    ...resolved.sources,
-  ];
+  const sourceFiles: string[] = [configPath ?? routerConfigPath(null), reindexStampPath(), ...resolved.sources];
   const kept = await unchangedServers(servers, opts.previous);
 
   // A grant is a real input to the catalog: an unauthorized server contributes
@@ -223,10 +178,8 @@ function launchKey(e: ServerEntry): string {
 
 /** The reused capabilities, when `entry` is exactly the server they came from. */
 function reusable(entry: ServerEntry, reuse: BuildOptions["reuse"]): Capability[] | null {
-  for (const r of reuse ? [reuse].flat() : []) {
-    if (entry.name === r.entry.name && launchKey(entry) === launchKey(r.entry)) return r.capabilities;
-  }
-  return null;
+  if (!reuse || entry.name !== reuse.entry.name) return null;
+  return launchKey(entry) === launchKey(reuse.entry) ? reuse.capabilities : null;
 }
 
 /**
@@ -253,14 +206,11 @@ async function unchangedServers(
     if (list) list.push(cap);
     else caps.set(cap.server, [cap]);
   }
-  const restarted = await readRestarts();
   await Promise.all(
     servers.map(async (entry) => {
       const was = before.get(entry.name);
       if (!was || launchKey(was) !== launchKey(entry)) return;
       if (entry.name in previous.catalog.errors) return;
-      // Updated in place since that build: same entry, possibly a new release.
-      if ((restarted[entry.name] ?? 0) > previous.catalog.builtAt) return;
       if (entry.transport === "http") {
         const path = authPath(entry.name);
         const now = (await hasAccessToken(path)) ? "granted" : "none";
@@ -562,11 +512,7 @@ export async function changedSources(
 ): Promise<string | null> {
   // A catalog from before the stamp existed is measured against "no stamp",
   // so the first reindex request reaches it too.
-  const recorded: Record<string, string> = {
-    [reindexStampPath()]: "missing",
-    [restartsPath()]: "missing",
-    ...catalog.sources,
-  };
+  const recorded: Record<string, string> = { [reindexStampPath()]: "missing", ...catalog.sources };
   const current = await fingerprint(Object.keys(recorded), catalog.cwd, install, catalog.sources);
   const moved = Object.entries(recorded)
     .filter(([file, fp]) => !sameSource(fp, current[file]))

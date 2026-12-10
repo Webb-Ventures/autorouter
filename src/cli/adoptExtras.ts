@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { exists, readText, writeText } from "../util/fs.ts";
 import { claudeInstall, claudeSettingsPath, stripJsonComments, type ClaudeInstall } from "../util/paths.ts";
 import { listInstalledPlugins } from "../config/adapters/plugins.ts";
-import { collectSkills, isAntigravitySkill } from "../catalog/providers/skills.ts";
+import { collectSkills } from "../catalog/providers/skills.ts";
 import { readPluginContents, describeUnroutable } from "../config/adapters/pluginContents.ts";
 
 /**
@@ -27,9 +27,8 @@ import { readPluginContents, describeUnroutable } from "../config/adapters/plugi
  * the user names it. "off" takes the slash command away too.
  *
  * No other harness has an equivalent. Codex, Cursor and VS Code have no skill
- * or plugin concept to disable, and Antigravity, which has both, has no setting
- * that hides one skill while keeping it invocable. So this is deliberately
- * Claude-Code-only rather than a lowest-common-denominator abstraction.
+ * or plugin concept to disable, so this is deliberately Claude-Code-only rather
+ * than a lowest-common-denominator abstraction.
  */
 export type SkillMode = "name-only" | "user-invocable-only" | "off";
 
@@ -176,7 +175,7 @@ export async function planExtras(opts: {
   // skill in every repo. Project skills are hidden per repo instead
   // (workspace/project.ts).
   for (const cap of capabilities) {
-    if (cap.origin === "project" || isAntigravitySkill(cap)) continue;
+    if (cap.origin === "project") continue;
     if (cap.server && (disabledPluginNames.has(cap.server) || untouched.has(cap.server))) continue;
     if (keepSkills.has(cap.name)) continue;
     const current = settings.skillOverrides?.[cap.name];

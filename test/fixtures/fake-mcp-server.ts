@@ -1,11 +1,11 @@
-#!/usr/bin/env -S node --import tsx
+#!/usr/bin/env bun
 /**
  * A tiny downstream MCP server used by the router's end-to-end tests. It
  * deliberately paginates tools/list so the router's cursor-following is
  * exercised — Claude Code itself only fetches the first page, and the router
  * must not inherit that behaviour.
  */
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -151,12 +151,7 @@ function bigResult(name: string, args: Record<string, unknown>): Record<string, 
 if (process.env.FAKE_MCP_LAUNCH_LOG) appendFileSync(process.env.FAKE_MCP_LAUNCH_LOG, "launch\n");
 
 const server = new Server(
-  // Read from a file when one is named, so a test can "release" a new version
-  // between two launches.
-  {
-    name: "fake-server",
-    version: process.env.FAKE_MCP_VERSION_FILE ? readFileSync(process.env.FAKE_MCP_VERSION_FILE, "utf8").trim() : "1.0.0",
-  },
+  { name: "fake-server", version: "1.0.0" },
   { capabilities: { tools: {}, prompts: {} } },
 );
 

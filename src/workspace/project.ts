@@ -4,7 +4,7 @@ import { homeDir, readJson, stripJsonComments } from "../util/paths.ts";
 import { run } from "../util/proc.ts";
 import { resolveConfig, type ResolvedConfig } from "../config/resolve.ts";
 import { loadMcpjson } from "../config/adapters/claude.ts";
-import { collectSkills, isAntigravitySkill } from "../catalog/providers/skills.ts";
+import { collectSkills } from "../catalog/providers/skills.ts";
 import { isHome } from "./root.ts";
 
 /**
@@ -97,8 +97,7 @@ export async function planProjectAdopt(
   }
   for (const cap of capabilities) {
     // An explicit value — even "on" — is the user's decision, not ours to change.
-    // A `.agents/skills` skill is Antigravity's; Claude Code has none to hide.
-    if (cap.origin !== "project" || cap.name in overrides || isAntigravitySkill(cap)) continue;
+    if (cap.origin !== "project" || cap.name in overrides) continue;
     if (!plan.skills.includes(cap.name)) plan.skills.push(cap.name);
   }
   plan.servers.sort();

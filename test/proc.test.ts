@@ -1,4 +1,4 @@
-import { test, expect, describe } from "vitest";
+import { test, expect, describe } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { run, which } from "../src/util/proc.ts";
@@ -58,9 +58,10 @@ describe("run", () => {
   });
 });
 
-// The published build runs on Node, launched by harnesses with npx. A Bun global in
-// src/ would work for anyone running the source under Bun, then throw "Bun is not
-// defined" for everyone else — so the rule is asserted here rather than left to a comment.
+// The router is bundled for the Node target so harnesses without Bun can launch
+// it with npx. A Bun global anywhere in src/ compiles and tests green under Bun,
+// then throws "Bun is not defined" for exactly the users who need the Node
+// build — so the rule is asserted here rather than left to a comment.
 describe("the Node build", () => {
   test("no source file references a Bun global", async () => {
     const offenders: string[] = [];

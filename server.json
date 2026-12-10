@@ -25,7 +25,7 @@
         },
         {
           "name": "AUTOROUTER_IMPORT",
-          "description": "Comma-separated harness configs to import: claude, codex, cursor, vscode, antigravity, plugins.",
+          "description": "Comma-separated harness configs to import: claude, codex, cursor, vscode, plugins.",
           "isRequired": false
         },
         {

@@ -41,13 +41,8 @@ import type { OAuthSettings } from "./types.ts";
 export type StoredAuth = {
   tokens?: OAuthTokens;
   clientInformation?: OAuthClientInformationMixed;
-  /**
-   * No longer written: the verifier and state of an authorization request live
-   * in the process that started it (see FileTokenStore). Still typed because
-   * files written by older versions carry them, and a store asked to drop the
-   * verifier removes them.
-   */
   codeVerifier?: string;
+  /** CSRF state for the in-flight authorization request. */
   state?: string;
   /** Cached RFC 9728/8414 discovery, so a reconnect is one request not four. */
   discovery?: OAuthDiscoveryState;
@@ -275,23 +270,8 @@ export function withAuthorizationParams(url: URL, settings: OAuthSettings | unde
  * during `autorouter login` it opens a browser, and during a normal connection
  * it throws, because a background reindex must never silently hang waiting for
  * a human to click something.
- *
- * The grant file is shared by every router on the machine, one per harness
- * session, and what belongs to one authorization request must not be. The
- * verifier, the state and the client of a request in flight are held here, in
- * the process that started it. They used to be written to the file, where any
- * router that tried to connect to the still-unauthorized server ran the SDK far
- * enough to write a verifier and state of its own over them; the login then
- * exchanged its code with a verifier the browser's request was never made
- * with, and the provider answered `Invalid code_verifier`. With a dozen
- * sessions open, each rebuilding when something changes, that was most logins.
  */
 export class FileTokenStore implements OAuthClientProvider {
-  /** The request this process started: never on disk, never another process's. */
-  private pending: { state?: string; verifier?: string } = {};
-  /** The client this process is authorizing with, once known. */
-  private client?: OAuthClientInformationMixed;
-
   constructor(
     private readonly server: string,
     private readonly redirectPort: number,
@@ -299,18 +279,7 @@ export class FileTokenStore implements OAuthClientProvider {
     /** The server entry's `oauth` block, when it has one. */
     private readonly settings?: OAuthSettings,
     private readonly fetchFn: FetchLike = fetch,
-    /**
-     * A connection nobody is watching (see backgroundAuth). It uses and
-     * refreshes a grant, and stops before anything that only a login should
-     * do: registering a client or starting an authorization request.
-     */
-    private readonly background = false,
   ) {}
-
-  /** The state of the authorization request this process started, if any. */
-  get pendingState(): string | undefined {
-    return this.pending.state;
-  }
 
   get redirectUrl(): string {
     return `http://localhost:${this.redirectPort}/callback`;
@@ -342,16 +311,12 @@ export class FileTokenStore implements OAuthClientProvider {
    * RFC 6749 §10.12. Without a state parameter the loopback callback will
    * accept any code delivered to it, so a page the user visits during the flow
    * could inject its own and bind the router to an attacker's account. The
-   * value is kept on this object because the callback arrives in a different
-   * async context than the one that generated it, though always in this process.
-   *
-   * It is also the SDK's first step toward an authorization request, which a
-   * background connection has no business starting.
+   * value is persisted because the callback arrives in a different async
+   * context than the one that generated it.
    */
   async state(): Promise<string> {
-    if (this.background) throw new NeedsLoginError(this.server);
     const value = randomUUID();
-    this.pending.state = value;
+    await writeAuth(this.server, { state: value });
     return value;
   }
 
@@ -377,12 +342,10 @@ export class FileTokenStore implements OAuthClientProvider {
   }
 
   async saveDiscoveryState(state: OAuthDiscoveryState): Promise<void> {
-    const source = this.settings?.authServerMetadataUrl;
-    // Every write is a read-modify-write of a file other routers are writing
-    // too, so one that would change nothing is not made.
-    const stored = await readAuth(this.server);
-    if (stored.discoverySource === source && JSON.stringify(stored.discovery) === JSON.stringify(state)) return;
-    await writeAuth(this.server, { discovery: state, discoverySource: source });
+    await writeAuth(this.server, {
+      discovery: state,
+      discoverySource: this.settings?.authServerMetadataUrl,
+    });
   }
 
   /**
@@ -393,26 +356,16 @@ export class FileTokenStore implements OAuthClientProvider {
    * `login --client-secret` supplies one that is deliberately not in the file.
    */
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    // A request in flight finishes with the client it began with, whatever has
-    // happened to the file since.
-    if (this.pending.verifier && this.client) return this.client;
     const stored = (await readAuth(this.server)).clientInformation;
     const id = this.settings?.clientId;
-    if (!id) {
-      // With no client, the SDK's next step is to register one. A background
-      // connection doing that would replace the client a login in another
-      // process had just registered and sent the browser off with.
-      if (!stored && this.background) throw new NeedsLoginError(this.server);
-      return (this.client = stored);
-    }
+    if (!id) return stored;
     const secret =
       this.settings?.clientSecret ??
       (stored?.client_id === id && "client_secret" in stored ? stored.client_secret : undefined);
-    return (this.client = { client_id: id, ...(secret ? { client_secret: secret } : {}) });
+    return { client_id: id, ...(secret ? { client_secret: secret } : {}) };
   }
 
   async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
-    this.client = info;
     await writeAuth(this.server, { clientInformation: info });
   }
 
@@ -421,23 +374,16 @@ export class FileTokenStore implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    // The end of a request this process started. The grant is bound to the
-    // client it was issued to, so the two are written together: if another
-    // router replaced the registration on disk meanwhile, every later refresh
-    // would present a client the provider never issued this grant to.
-    const issuedTo = this.pending.verifier && !this.settings?.clientId ? this.client : undefined;
-    this.pending = {};
-    await writeAuth(this.server, issuedTo ? { tokens, clientInformation: issuedTo } : { tokens });
+    await writeAuth(this.server, { tokens });
   }
 
   async saveCodeVerifier(verifier: string): Promise<void> {
-    if (this.background) return;
-    this.pending.verifier = verifier;
+    await writeAuth(this.server, { codeVerifier: verifier });
   }
 
   async codeVerifier(): Promise<string> {
-    const v = this.pending.verifier;
-    if (!v) throw new Error(`No PKCE verifier for ${this.server} in this login; run: autorouter login ${this.server}`);
+    const v = (await readAuth(this.server)).codeVerifier;
+    if (!v) throw new Error(`No PKCE verifier stored for ${this.server}; run: autorouter login ${this.server}`);
     return v;
   }
 
@@ -446,18 +392,14 @@ export class FileTokenStore implements OAuthClientProvider {
   }
 
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
-    if (scope === "all" || scope === "client") this.client = undefined;
-    // The state belongs to the same in-flight request as the verifier;
-    // leaving it behind would let a stale value validate a later callback.
-    if (scope === "all" || scope === "verifier") this.pending = {};
     if (scope === "all") return clearAuth(this.server);
     const current = await readAuth(this.server);
     if (scope === "tokens") delete current.tokens;
     if (scope === "client") delete current.clientInformation;
     if (scope === "verifier") {
-      // What an older version left in the file goes too.
-      if (current.codeVerifier === undefined && current.state === undefined) return;
       delete current.codeVerifier;
+      // The state belongs to the same in-flight request as the verifier;
+      // leaving it behind would let a stale value validate a later callback.
       delete current.state;
     }
     // The SDK asks for this when a cached endpoint stops working — usually a
@@ -599,7 +541,5 @@ export function backgroundAuth(
       throw new NeedsLoginError(server);
     },
     settings,
-    fetch,
-    true,
   );
 }

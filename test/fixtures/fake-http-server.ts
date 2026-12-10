@@ -1,15 +1,14 @@
-#!/usr/bin/env -S node --import tsx
+#!/usr/bin/env bun
 /**
  * A downstream MCP server over streamable HTTP, launched by the router itself
  * in the managed-server tests. Each boot appends a line to $BOOT_LOG, which is
  * how a test counts how many times it was really started.
  *
- *   node --import tsx fake-http-server.ts <port> [--delay ms] [--die]
+ *   bun fake-http-server.ts <port> [--delay ms] [--die]
  */
 import { appendFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const [portArg, ...flags] = process.argv.slice(2);
@@ -39,13 +38,14 @@ function build(): Server {
   return server;
 }
 
-createServer(async (req, res) => {
-  if (new URL(req.url ?? "/", "http://127.0.0.1").pathname !== "/mcp") {
-    res.writeHead(404).end("not found");
-    return;
-  }
+Bun.serve({
+  port: Number(portArg),
+  hostname: "127.0.0.1",
   // Stateless: one transport per request, so the test needs no session plumbing.
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  await build().connect(transport);
-  await transport.handleRequest(req, res);
-}).listen(Number(portArg), "127.0.0.1");
+  async fetch(req) {
+    if (new URL(req.url).pathname !== "/mcp") return new Response("not found", { status: 404 });
+    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await build().connect(transport);
+    return transport.handleRequest(req);
+  },
+});
