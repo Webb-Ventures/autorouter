@@ -10,6 +10,7 @@
     "preview": "next build && wrangler dev",
     "deploy": "next build && wrangler deploy --env=\"\"",
     "deploy:dev": "next build && wrangler deploy --env dev",
+    "favicon": "node scripts/favicon.ts",
     "test": "vitest run",
     "typecheck": "next typegen && tsc --noEmit -p ."
   },

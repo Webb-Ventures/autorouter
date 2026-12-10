@@ -59,7 +59,15 @@ export const metadata: Metadata = {
     description: SITE.description,
     images: ["/og.png"],
   },
-  icons: { apple: "/apple-touch-icon.png" },
+  // Written out rather than left to app/icon.*: both files are in public/, under names
+  // that never change. The .ico is what browsers ask for by name; those that can use the SVG.
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "32x32" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
   robots: {
     index: true,
     follow: true,
