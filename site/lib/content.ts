@@ -19,6 +19,7 @@ export const CLIENTS = [
   { id: "vscode", label: "VS Code", logo: logos.vscode },
 ] as const;
 
+  { id: "antigravity", label: "Antigravity", logo: logos.google },
 export const FAQ = [
   {
     q: "What is autorouter?",
@@ -26,7 +27,7 @@ export const FAQ = [
   },
   {
     q: "Which clients does it work with?",
-    a: "`autorouter init` sets it up for Claude Code, Codex, Cursor and VS Code. Tool promotion works in Claude Code 2.1.232 or later, GitHub Copilot and opencode. Other MCP clients, such as Gemini CLI and Claude Desktop, use the same search, describe and call tools, and the schema arrives with the search result.",
+    a: "`autorouter init` sets it up for Claude Code, Codex, Cursor, VS Code and Antigravity. Tool promotion works in Claude Code 2.1.232 or later, GitHub Copilot and opencode. Other MCP clients, such as Gemini CLI and Claude Desktop, use the same search, describe and call tools, and the schema arrives with the search result.",
   },
   {
     q: "Do I need an API key?",

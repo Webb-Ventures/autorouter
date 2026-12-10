@@ -9,7 +9,7 @@ export const SITE = {
   title: "autorouter: an MCP router for Claude Code, Codex, Cursor and VS Code",
   headline: "One tool instead of every tool.",
   description:
-    "autorouter is an MCP server that keeps a handful of tools in context and puts every other server, skill and plugin behind one search. Open source, for Claude Code, Codex, Cursor and VS Code.",
+    "autorouter is an open-source MCP server that keeps a few tools in context and puts every other server, skill and plugin behind one search. For Claude Code, Codex, Cursor, VS Code and Antigravity.",
   install: "npm install -g autorouter-mcp",
   repo: "https://github.com/Webb-Ventures/autorouter",
   npm: "https://www.npmjs.com/package/autorouter-mcp",

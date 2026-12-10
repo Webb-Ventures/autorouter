@@ -44,6 +44,7 @@ export const metadata: Metadata = {
     "Codex",
     "Cursor",
     "VS Code",
+    "Antigravity",
   ],
   openGraph: {
     type: "website",

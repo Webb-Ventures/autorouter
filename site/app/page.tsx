@@ -501,7 +501,7 @@ export default function Home() {
               <p>Everything on this page, MIT licensed.</p>
               <ul className="checks">
                 <li>Unlimited servers, skills and plugins</li>
-                <li>Claude Code, Codex, Cursor and VS Code</li>
+                <li>Claude Code, Codex, Cursor, VS Code and Antigravity</li>
                 <li>
                   <code>doctor</code> and <code>audit</code> reports
                 </li>
