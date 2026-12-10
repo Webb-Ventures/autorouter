@@ -249,6 +249,10 @@ describe.skipIf(!built)("the built site", () => {
   test("Donate goes to the Stripe link when one is set, and is nowhere when none is", async () => {
     const { url } = SITE.donate;
     if (url) expect(url).toMatch(/^https:\/\/(?:donate|buy)\.stripe\.com\/[\w/]+$/);
+    // The repository's Sponsor button goes to the same place, or nowhere.
+    const funding = new URL("../../.github/FUNDING.yml", import.meta.url);
+    if (url) expect(await readFile(funding, "utf8")).toContain(`custom: ["${url}"]`);
+    else expect(existsSync(funding)).toBe(false);
     for (const page of PAGES) {
       const html = await read(page);
       const links = [...html.matchAll(/<a\s[^>]*>\s*Donate\s*<\/a>/g)].map(([tag]) => tag);

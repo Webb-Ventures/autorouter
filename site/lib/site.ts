@@ -14,9 +14,10 @@ export const SITE = {
   repo: "https://github.com/Webb-Ventures/autorouter",
   npm: "https://www.npmjs.com/package/autorouter-mcp",
   publisher: { name: "Webb Ventures", url: "https://github.com/Webb-Ventures" },
-  // A Stripe Payment Link on which the donor chooses the amount. While it is empty the
-  // site has no Donate link anywhere; test/build.test.ts checks whichever state was built.
-  donate: { url: "" as string },
+  // A Stripe Payment Link on which the donor chooses the amount. Emptied, the site has no
+  // Donate link anywhere; test/build.test.ts checks whichever state was built.
+  // .github/FUNDING.yml carries the same address for the repository's Sponsor button.
+  donate: { url: "https://donate.stripe.com/14A8wO4Z32oMfG5f7I5J601" as string },
   colors: { paper: "#17121f", stage: "#1f1730", ink: "#efe9f7", violet: "#9a7bff", peach: "#ffb48a", rule: "#3a2f4c", muted: "#a79bb8" },
 } as const;
 

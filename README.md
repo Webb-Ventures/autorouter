@@ -1019,8 +1019,8 @@ result. The docs say at more length what this README says, so a change to a comm
 setting here is a change to its page there. The sitemap, the feed and `llms.txt` are written
 from the same files.
 
-`SITE.donate.url` in `site/lib/site.ts` takes a Stripe Payment Link; the site shows its Donate
-links only once that is set. `pnpm --filter @autorouter/site run favicon` redraws
+`SITE.donate.url` in `site/lib/site.ts` is the Stripe Payment Link behind the site's Donate
+links, and `.github/FUNDING.yml` gives the same address to the repository's Sponsor button. `pnpm --filter @autorouter/site run favicon` redraws
 `site/public/favicon.ico` after a change to the mark.
 
 Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
