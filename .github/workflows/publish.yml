@@ -1,14 +1,15 @@
 # Two things, in one file because npm's trusted publisher names a single workflow file:
 # - a push to release/vX.Y.Z publishes that version to npm and the MCP registry, tags it and
 #   cuts a GitHub release (prepare, publish, tag, release);
-# - a push to staging that changes the package publishes a pre-release build to npm under
+# - a push to main that changes the package publishes a pre-release build to npm under
 #   the "dev" tag, and nothing else (changes, prerelease).
-# RELEASING.md describes both.
+# RELEASING.md describes both. Nothing but that "dev" build leaves main: a release, the site
+# included (deploy.yml), goes out from a release branch alone.
 name: Publish
 
 on:
   push:
-    branches: ["release/v*", staging]
+    branches: ["release/v*", main]
   workflow_dispatch:
     inputs:
       tag:
@@ -26,13 +27,15 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release metadata
-    # Not for staging's pushes: those are pre-releases (below). The jobs after this one need
-    # it, so they are skipped with it.
-    if: github.event_name != 'push' || github.ref != 'refs/heads/staging'
+    # A push to a release branch, or a dispatch, which names the release branch it publishes
+    # (the checkout below). Never main's pushes: those are pre-releases (below). The jobs after
+    # this one need it, so they are skipped with it.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       sha: ${{ steps.metadata.outputs.sha }}
+      newer: ${{ steps.gate.outputs.newer }}
     permissions:
       contents: write
 
@@ -70,11 +73,24 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "branch=release/$TAG" >> "$GITHUB_OUTPUT"
 
+      # A release branch that holds nothing the latest release doesn't publishes nothing: one
+      # made by hand at an old commit, or one main hasn't been merged into yet. Old code never
+      # goes out as a new version; the run ends here, green, having done nothing.
+      - name: Is there anything to release?
+        id: gate
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: node .github/scripts/release-gate.mjs --own "$RELEASE_TAG"
+
       - name: Synchronize version metadata
+        if: steps.gate.outputs.newer == 'true'
         run: node .github/scripts/set-release-version.mjs "${{ steps.release.outputs.tag }}"
 
+      # Pushed with the workflow's own token, and a push made with that token starts no
+      # workflow: not this one again, and not deploy.yml's production deploy.
       - name: Commit version metadata
         id: metadata
+        if: steps.gate.outputs.newer == 'true'
         env:
           RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -100,6 +116,8 @@ jobs:
 
   publish:
     needs: prepare
+    # `tag` and `release` need this job, so they are skipped with it.
+    if: needs.prepare.outputs.newer == 'true'
     runs-on: ubuntu-latest
     permissions:
       # OIDC, used twice: npm trusted publishing and the MCP registry login.
@@ -273,11 +291,11 @@ jobs:
               --verify-tag
           fi
 
-  ### Pre-releases from staging
+  ### Pre-releases from main
 
   changes:
     name: Did the package change?
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       package: ${{ steps.diff.outputs.package }}
@@ -395,5 +413,5 @@ jobs:
           {
             echo "### Published \`$NAME@$VERSION\`"
             echo
-            echo "From staging at ${GITHUB_SHA::7}. Try it with \`npx $NAME@dev\` or \`npm install -g $NAME@dev\`."
+            echo "From main at ${GITHUB_SHA::7}. Try it with \`npx $NAME@dev\` or \`npm install -g $NAME@dev\`."
           } >> "$GITHUB_STEP_SUMMARY"

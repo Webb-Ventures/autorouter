@@ -1,10 +1,10 @@
-# Checks pull requests and pushes to main and staging. deploy.yml runs the same checks before
-# each deploy from main (workflow_call).
+# Checks pull requests and pushes to main. dev.yml and deploy.yml run the same checks before
+# each deploy (workflow_call).
 name: CI
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main]
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# github.workflow is the caller's name when deploy.yml calls this, so a deploy's checks and
+# github.workflow is the caller's name when dev.yml or deploy.yml calls this, so a deploy's checks and
 # CI's own run on the same push don't cancel each other.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

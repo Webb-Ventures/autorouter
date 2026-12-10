@@ -1,8 +1,8 @@
-// Pre-release builds from staging (.github/workflows/publish.yml, RELEASING.md).
+// Pre-release builds from main (.github/workflows/publish.yml, RELEASING.md).
 //
 // The version script decides what gets published, and npm versions cannot be taken back,
 // so its ordering is pinned here. The workflow checks guard the two things that would be
-// expensive to get wrong: a pre-release landing on "latest", and a staging push running
+// expensive to get wrong: a pre-release landing on "latest", and a push to main running
 // the real release.
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -61,12 +61,13 @@ describe("the pre-release version", () => {
 });
 
 describe("publish.yml", () => {
-  test("a push to staging starts it", () => {
-    expect(workflow).toMatch(/^ {4}branches: \["release\/v\*", staging\]$/m);
+  test("a push to main starts it", () => {
+    expect(workflow).toMatch(/^ {4}branches: \["release\/v\*", main\]$/m);
+    expect(workflow).not.toContain("staging");
   });
 
-  test("the pre-release goes out under the dev tag, from staging only", () => {
-    expect(job("changes")).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/staging'");
+  test("the pre-release goes out under the dev tag, from main only", () => {
+    expect(job("changes")).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
     const prerelease = job("prerelease");
     expect(prerelease).toContain("needs: changes");
     expect(prerelease).toContain("npm publish --tag dev");
@@ -79,12 +80,36 @@ describe("publish.yml", () => {
     expect(prerelease).not.toMatch(/^ {4}environment:/m);
   });
 
-  test("a push to staging never runs the release", () => {
-    expect(job("prepare")).toContain("if: github.event_name != 'push' || github.ref != 'refs/heads/staging'");
+  test("the release runs for a release branch and never for a push to main", () => {
+    // A dispatch names the release branch it publishes; a push must be to one.
+    expect(job("prepare")).toContain(
+      "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/v')",
+    );
+    expect(job("prepare")).toContain("format('release/{0}', inputs.tag)");
     for (const name of ["publish", "tag", "release"]) {
       expect(job(name), name).toMatch(/needs: (prepare|\[prepare, )/);
     }
     // The release's own publish has no dist-tag: it is "latest".
     expect(job("publish")).toMatch(/^ {12}npm publish$/m);
+    // The only other `npm publish` is the pre-release's, under "dev".
+    expect(workflow.match(/^\s+npm publish.*$/gm)?.map((line) => line.trim())).toEqual(["npm publish", "npm publish --tag dev"]);
+  });
+
+  test("a release branch with nothing newer than the last release publishes nothing", () => {
+    const prepare = job("prepare");
+    const gate = prepare.indexOf('run: node .github/scripts/release-gate.mjs --own "$RELEASE_TAG"');
+    expect(gate).toBeGreaterThan(-1);
+    // Asked before the version is written or anything is pushed, and with the whole history.
+    expect(prepare).toContain("fetch-depth: 0");
+    expect(gate).toBeLessThan(prepare.indexOf("- name: Synchronize version metadata"));
+    expect(gate).toBeLessThan(prepare.indexOf("git push origin"));
+    for (const name of ["Synchronize version metadata", "Commit version metadata"]) {
+      const at = prepare.indexOf(`- name: ${name}\n`);
+      expect(prepare.slice(at, at + 200), name).toContain("if: steps.gate.outputs.newer == 'true'");
+    }
+    // A "no" skips the publish, and the tag and the GitHub release with it.
+    expect(job("publish")).toContain("    if: needs.prepare.outputs.newer == 'true'\n");
+    expect(job("tag")).toContain("needs: [prepare, publish]");
+    expect(job("release")).toContain("needs: [prepare, publish, tag]");
   });
 });

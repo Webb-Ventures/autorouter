@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The version a push to staging publishes: <next version>-dev.<build>.
+// The version a push to main publishes: <next version>-dev.<build>.
 //
 //   prerelease-version.mjs --latest 0.3.8 --build 57            -> 0.3.9-dev.57
 //   prerelease-version.mjs --latest 0.3.8 --build 57 --current 0.4.0 -> 0.4.0-dev.57

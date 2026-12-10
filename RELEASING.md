@@ -9,8 +9,11 @@ that update to the branch, publishes to npm and the
 registries accept the release, so a failed publish never tags an unpublished
 commit.
 
-Before a release, every change is already on npm as a pre-release build: merging to
-`staging` publishes one under the `dev` tag. See [Pre-releases from staging](#pre-releases-from-staging).
+Nothing is released from `main`. Merging to `main` publishes a pre-release build to npm
+under the `dev` tag and deploys the dev site, and that is all: `latest` on npm, the MCP
+registry, the tag, the GitHub release and [autorouter.dev](https://autorouter.dev) change only
+when `main` is merged into a release branch. See [Pre-releases from main](#pre-releases-from-main)
+and [What a release branch does](#what-a-release-branch-does).
 
 ## One-time setup
 
@@ -117,9 +120,40 @@ Any later push to the same release branch starts the workflow again. Once its ta
 exists, it must still point to that branch's commit; the workflow refuses to move
 an existing release tag.
 
-## Pre-releases from staging
+## What a release branch does
 
-Changes land on `staging` first. Every push to it that changes the package (a merged pull
+The push that releases is `main` arriving on `release/vX.Y.Z`: either the branch pushed from
+`main`'s head as above, or a pull request from `main` into a release branch that already
+exists, merged. The pull request is the better of the two when the site's infrastructure
+changed, because it gets the production stack's plan as a comment before anything is merged
+(`infra/pulumi/README.md`, "Deploying from CI").
+
+That push starts two workflows:
+
+- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release.
+- **`deploy.yml`**: the production Pulumi stack and the page at autorouter.dev, when the site,
+  its infrastructure or the lockfile changed. It waits for a reviewer.
+
+Neither starts from `main`, a pull request or a tag, and every job of `deploy.yml` checks that
+it is on a release branch, so a run started by hand from another branch does nothing.
+
+**A release branch with nothing new releases nothing.** Both workflows first ask
+`.github/scripts/release-gate.mjs` whether the branch holds anything the latest release
+doesn't. It doesn't when its commit is already part of an earlier release, or when its files
+are those of the latest one: a branch made by hand at an old commit, or one opened at the
+last release with `main` not merged in yet. The run then ends green, having published and
+deployed nothing, so old code can't go out as a new version.
+
+A release branch can be opened without starting anything by giving its first commit a message
+containing `[skip ci]`; merging `main` into it is then the first push that runs.
+
+The `chore(release)` version commit is pushed by `publish.yml` with the workflow's own token,
+and GitHub starts no workflow for a push made with that token. So it neither publishes again
+nor deploys the site a second time.
+
+## Pre-releases from main
+
+Changes land on `main` by pull request. Every push to it that changes the package (a merged pull
 request, usually) runs the same `publish.yml` and publishes a pre-release build to npm:
 
 ```sh
@@ -141,16 +175,15 @@ npm install -g autorouter-mcp@dev
 - It runs the same typecheck, tests, build and built-CLI tests as a release before publishing.
 
 It uses the same trusted publisher as a release (same workflow file, no environment), so
-there is nothing more to set up on npmjs.com. That also means anyone who can push to `staging`
-can publish a `dev` build: protect the branch (require a pull request) as `main` is.
+there is nothing more to set up on npmjs.com. That also means anyone who can push to `main`
+can publish a `dev` build: keep the branch protected (require a pull request).
 
 Re-running a run publishes nothing new: the version is the run's, and it is already on npm.
 To take a bad build out of circulation, point the tag back at a good one
 (`npm dist-tag add autorouter-mcp@<version> dev`) or deprecate it (`npm deprecate`).
 
-From `staging`, open a pull request into `main`. That is where the site's infrastructure is
-previewed and, once merged and approved, deployed (`infra/pulumi/README.md`, "Deploying from
-CI"). A release is then cut from `main` as above.
+The same push deploys the dev site, `dev.autorouter.dev`, when the site or its infrastructure
+changed (`infra/pulumi/README.md`, "The dev site"). Production is not touched.
 
 ## If it fails halfway
 

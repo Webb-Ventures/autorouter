@@ -924,10 +924,11 @@ pnpm --filter @autorouter/site preview    # the built page behind the Worker, ht
 pnpm --filter @autorouter/site test       # Vitest; the checks on the built page need a build first
 ```
 
-Its domains are managed by Pulumi, and a merge to `main` that changes the page or the stack
-applies and deploys both once a reviewer approves the run (`.github/workflows/deploy.yml`). A
-merge to `staging` deploys the dev site, `dev.autorouter.dev`, which is behind Cloudflare
-Access (`.github/workflows/dev.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
+Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
+`dev.autorouter.dev`, which is behind Cloudflare Access (`.github/workflows/dev.yml`).
+[autorouter.dev](https://autorouter.dev) itself changes only with a release: merging `main`
+into a `release/vX.Y.Z` branch applies the stack and deploys the page once a reviewer approves
+the run (`.github/workflows/deploy.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
 the first-time setup.
 
 ## Licence

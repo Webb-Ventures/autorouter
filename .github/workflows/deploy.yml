@@ -1,154 +1,99 @@
-# Deploys autorouter.dev from main: Cloudflare through Pulumi (infra/pulumi), then the page
-# (site/) with wrangler. Pull requests into main that touch infra/pulumi get a Pulumi preview,
-# as a comment. Laid out as mergepond's deploy.yml. Secrets and setup: infra/pulumi/README.md,
-# "Deploying from CI".
+# Deploys autorouter.dev, production, from a release branch: Cloudflare through Pulumi
+# (infra.yml, which this calls), then the page (site/) with wrangler. Secrets and setup:
+# infra/pulumi/README.md, "Deploying from CI".
 #
-# Production only, from main only. The dev site (the staging branch, its own stack and
-# environment) is dev.yml; neither workflow's jobs run on the other's branch. The deploy job
-# waits for a required reviewer of the "production" environment; the preview that reviewer
-# reads is in the run's summary.
+# Production only, and only from release/vX.Y.Z (RELEASING.md): a push to main deploys the dev
+# site (dev.yml) and never this. The push that releases is the merge of main into the release
+# branch; the pull request for it carries production's plan (infra.yml). Every job checks the
+# branch itself, and the "infra-production-rw" and "production" environments allow only
+# release/v* and ask a reviewer: once before a plan that changes something applies, and once
+# before the page deploys.
+#
+# publish.yml runs on the same push and pushes a version commit back to the branch. It does so
+# with the workflow's own token, and a push made with that token starts no workflow, so that
+# commit deploys nothing a second time.
 name: Deploy
 
 on:
   push:
-    branches: [main]
-    # Most merges change only the CLI, and every deploy asks for an approval.
+    branches: ["release/v*"]
+    # Most releases change only the CLI, and every deploy asks for an approval.
     paths:
       - "site/**"
       - "infra/pulumi/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - ".github/workflows/deploy.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "infra/pulumi/**"
-      - ".github/workflows/deploy.yml"
+      - ".github/workflows/infra.yml"
+      - ".github/scripts/infra-plan.mjs"
+      - ".github/scripts/release-gate.mjs"
+  # To run a deploy again. From a release branch only: the jobs below refuse any other.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One deploy at a time, never cancelled halfway; previews queue per pull request.
+# One deploy at a time, never cancelled halfway.
 concurrency:
-  group: deploy-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  group: deploy-production
   cancel-in-progress: false
 
-env:
-  PULUMI_STACK: production
-
 jobs:
-  checks:
+  # A release branch that holds nothing the latest release doesn't deploys nothing: one made
+  # by hand at an old commit, or one main hasn't been merged into yet. The jobs after this one
+  # need it, so they are skipped with it.
+  gate:
+    name: Anything to release?
     # Never from another branch, whatever started the run (workflow_dispatch can pick any).
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
-
-  preview:
-    name: Pulumi preview
-    # A pull request into main (not from a fork: forks get no secrets), or main itself, where
-    # this is what the deploy's reviewer reads before approving.
-    if: >-
-      github.repository == 'Webb-Ventures/autorouter' && (
-        (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
-          github.event.pull_request.head.repo.full_name == github.repository) ||
-        (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
-      )
+    if: startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      pull-requests: write
-    # Secrets for reading the stack. No approval: nothing is changed.
-    environment: infra-preview
+    timeout-minutes: 5
+    outputs:
+      newer: ${{ steps.gate.outputs.newer }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
+          # Every commit and tag: the answer is read from the history.
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
-      - uses: pulumi/actions@v7 # no command: installs the CLI
+      - id: gate
+        run: node .github/scripts/release-gate.mjs --own "${GITHUB_REF_NAME#release/}"
 
-      # Until the stack is set up (infra/pulumi/README.md, "First time") there is nothing to
-      # compare against. scripts/setup.sh writes the stack file; the secrets are the environment's.
-      - id: ready
-        name: Is the stack set up?
-        env:
-          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          ready=true
-          [ -f infra/pulumi/Pulumi.production.yaml ] || ready=false
-          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] && [ -n "$CLOUDFLARE_API_TOKEN" ] || ready=false
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+  checks:
+    needs: gate
+    if: startsWith(github.ref, 'refs/heads/release/v') && needs.gate.outputs.newer == 'true'
+    uses: ./.github/workflows/ci.yml
 
-      - id: preview
-        name: Preview
-        if: steps.ready.outputs.ready == 'true'
-        env:
-          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
-          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
-          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          PULUMI_SKIP_UPDATE_CHECK: "true"
-        run: |
-          set +e
-          bash infra/pulumi/scripts/deploy.sh preview --color never > "$RUNNER_TEMP/preview.txt" 2>&1
-          status=$?
-          cat "$RUNNER_TEMP/preview.txt"
-          echo "ok=$([ "$status" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          exit "$status"
-
-      # In the run's summary, and on a pull request as one comment that each push rewrites.
-      - name: Report
-        if: always() && steps.ready.outputs.ready != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          READY: ${{ steps.ready.outputs.ready }}
-          OK: ${{ steps.preview.outputs.ok }}
-          PR: ${{ github.event.pull_request.number }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          {
-            echo "### Pulumi preview (production)"
-            echo
-            if [ "$READY" != true ]; then
-              echo "The stack isn't set up yet (infra/pulumi/README.md, \"First time\"), so there is nothing to compare against."
-            else
-              [ "$OK" = true ] || echo "**The preview failed.**"
-              echo "What \`pulumi up\` would change at ${GITHUB_SHA::7} ([run]($RUN_URL)):"
-              echo
-              echo '```'
-              tail -c 60000 "$RUNNER_TEMP/preview.txt"
-              echo '```'
-            fi
-          } > "$RUNNER_TEMP/report.md"
-          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$PR" ]; then
-            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body-file "$RUNNER_TEMP/report.md"
-          fi
-
-      # A pull request may come before the first-time setup; a deploy may not.
-      - name: Stop a deploy when the stack isn't set up
-        if: github.event_name != 'pull_request' && steps.ready.outputs.ready != 'true'
-        run: |
-          echo "::error::The production stack isn't set up: commit infra/pulumi/Pulumi.production.yaml and add the infra-preview and production environments' secrets (infra/pulumi/README.md, \"First time\")."
-          exit 1
+  # The domains, and the Worker they attach to: previewed, then applied from that preview's
+  # plan once approved. A Worker that is already deployed is left alone, so most deploys plan
+  # no change and skip the apply.
+  infra:
+    name: Infra
+    needs: checks
+    if: startsWith(github.ref, 'refs/heads/release/v')
+    # A called workflow's token is capped by the caller's permissions, and infra.yml's comment
+    # job asks for pull-requests: write, though it runs on pull requests alone.
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/infra.yml
+    with:
+      stack: production
+      apply: true
+    # For the environments' secrets, which infra.yml's jobs name themselves.
+    secrets: inherit
 
   deploy:
     name: Deploy production
-    needs: [checks, preview]
-    # Never from another branch, whatever started the run (workflow_dispatch can pick any).
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [checks, infra]
+    if: startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # This environment's required reviewers approve each deploy, after the checks and the
-    # preview above. Its secrets can change Cloudflare, and only main can use it.
+    # apply above. Its secrets can deploy the Worker, and only a release branch can use it.
     environment:
       name: production
       url: https://autorouter.dev
@@ -163,20 +108,7 @@ jobs:
         with:
           node-version: "22"
       # No secret is in the environment while dependencies install.
-      - run: pnpm install --frozen-lockfile --filter @autorouter/site --filter @autorouter/infra
-      - uses: pulumi/actions@v7 # no command: installs the CLI
-
-      # The domains, and the Worker they attach to. A Worker that is already deployed is
-      # left alone, so this is safe on every deploy.
-      - name: Cloudflare (Pulumi)
-        run: bash infra/pulumi/scripts/deploy.sh up --color never
-        env:
-          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
-          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
-          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          PULUMI_SKIP_UPDATE_CHECK: "true"
+      - run: pnpm install --frozen-lockfile --filter @autorouter/site
 
       # Builds the page (next build) and uploads it.
       - name: Website Worker

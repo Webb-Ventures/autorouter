@@ -164,7 +164,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Pre-release builds on npm. Every change merged to the `staging` branch is published as
+- Pre-release builds on npm. Every change merged to `main` is published as
   `autorouter-mcp@dev` (`npx autorouter-mcp@dev`), versioned `X.Y.Z-dev.N`. `latest` is
   untouched and `autorouter update` never moves an install onto one.
 - More than one Claude Code install per machine. Every Claude path follows
