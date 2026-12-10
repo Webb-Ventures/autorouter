@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Antigravity is a supported harness. `autorouter init --target antigravity`
+  registers the router in `~/.gemini/config/mcp_config.json` and adds the primer
+  to `~/.gemini/GEMINI.md`; `adopt`, `restore`, auto-adopt and `doctor` cover it
+  like the others. Its servers are imported by default (`"antigravity"` in
+  `import`), including ones `agy mcp add` writes with `serverUrl`, and its
+  skills (`~/.gemini/config/skills`, `.agents/skills`) are indexed. Large
+  results are saved to a file under Antigravity, as for other coding agents.
 - Running sessions pick up new servers on their own. A `serve` process looks
   for a changed config, grant or reindex request every few seconds
   (`watchSec`, default 5, `AUTOROUTER_WATCH_SEC`; 0 turns it off), rebuilds,

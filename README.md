@@ -33,7 +33,7 @@ call_capability({ id: "mcp:deployments/get_logs", arguments: { lines: 50 } })
 
 ```sh
 npm install -g autorouter-mcp        # or: npx autorouter-mcp <command>
-autorouter init --target claude      # claude | codex | cursor | vscode
+autorouter init --target claude      # claude | codex | cursor | vscode | antigravity
 autorouter adopt --target claude     # ← the step that actually saves context
 ```
 
@@ -71,8 +71,9 @@ lines with the reason.
 
 Use `--servers-only` to keep the old behaviour, `--skill-mode off` to remove the
 slash command as well, and `--keep-skill` / `--keep-plugin` to exempt individual
-ones. Codex, Cursor and VS Code have no skill or plugin concept, so there is
-nothing extra to do there.
+ones. Codex, Cursor and VS Code have no skill or plugin concept, and Antigravity
+has no setting that hides a skill while keeping it usable, so there is nothing
+extra to do there.
 
 Run `autorouter doctor` to see the difference:
 
@@ -265,7 +266,7 @@ that would carry them is permanent context — see [Slash commands](#slash-comma
 
 Harness configs are imported rather than duplicated: `~/.claude.json` (global and
 per-project; `$CLAUDE_CONFIG_DIR/.claude.json` under another install) and the repo's `.mcp.json` (see [Repo skills and servers](#repo-skills-and-servers)), `~/.codex/config.toml`, `~/.cursor/mcp.json`,
-`~/.vscode/mcp.json`, and installed Claude Code plugins. While the
+`~/.vscode/mcp.json`, Antigravity's `~/.gemini/config/mcp_config.json`, and installed Claude Code plugins. While the
 cmux terminal is running, its Computer Use server
 (`cmux-cua`) is picked up too, since cmux injects it per session rather than
 writing it to any config. Servers a harness has switched off (`disabled: true`,
@@ -429,13 +430,13 @@ passes `reindex: true` to `find_capabilities` and gets the same thing.
 
 ```jsonc
 {
-  "import": ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
+  "import": ["claude", "codex", "cursor", "vscode", "antigravity", "plugins", "cmux"],
   "servers": {
     "custom": { "command": "…", "args": [] },
     // a local http server the router starts once and every session shares
     "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
   },
-  "skillPaths": ["~/.claude/skills", ".claude/skills"],
+  "skillPaths": ["~/.claude/skills", ".claude/skills", "~/.gemini/config/skills", ".agents/skills"],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
@@ -523,7 +524,7 @@ promote every hit as before, or `"off"` to route everything through
 
 | supports `listChanged`                          | proxy only                                       |
 | ----------------------------------------------- | ------------------------------------------------ |
-| Claude Code ≥ 2.1.232, GitHub Copilot, opencode | Codex, Gemini CLI, Claude Desktop, Vercel AI SDK |
+| Claude Code ≥ 2.1.232, GitHub Copilot, opencode | Codex, Gemini CLI, Antigravity, Claude Desktop, Vercel AI SDK |
 
 Where it is unsupported the schema travels inline in the search result instead,
 and `activate_capabilities` (which also unpins, with `off: true`) is never
@@ -531,6 +532,43 @@ advertised, so the model is never told about a tool it cannot use. Override the 
 A tool registered mid-turn may not be callable until the next turn on Claude Code,
 so `call_capability` always remains as the same-turn fallback and returns an
 identical result.
+
+### Antigravity
+
+`--target antigravity` covers the `agy` CLI, the IDE and the app, which share
+one config:
+
+| what            | where                                                                  |
+| --------------- | ---------------------------------------------------------------------- |
+| servers         | `~/.gemini/config/mcp_config.json` (and the older `~/.gemini/antigravity/mcp_config.json`) |
+| router primer   | `~/.gemini/GEMINI.md`, the rules file loaded in every workspace          |
+| skills, indexed | `~/.gemini/config/skills` and each workspace's `.agents/skills`          |
+
+`init` registers the router and writes the primer; `adopt` moves every other
+server out of `mcp_config.json`, and a server added later with `agy mcp add` is
+moved the same way on the next search. `serverUrl`, which is how `agy mcp add`
+writes a remote server, is read as `url`, and a server switched off with
+`agy mcp disable` is skipped.
+
+Tools run through `call_capability`: Antigravity is not known to refetch its tool
+list on `tools/list_changed`, so nothing is promoted. `AUTOROUTER_DYNAMIC=on`
+turns promotion on if your version does.
+
+Three limits, all Antigravity's:
+
+- **Its skills stay listed.** The router indexes them so any host can search
+  them, but Antigravity has no per-skill switch, so it keeps listing their names
+  and descriptions itself.
+- **Servers inside a plugin are not imported.** A plugin's `mcp_config.json`
+  fills its `${X}` placeholders from values Antigravity holds, which the router
+  cannot read. Antigravity keeps running those itself.
+- **`agy` is not used as a selector backend.** It cannot be started without its
+  MCP servers or without saving a conversation, so ranking with it would start
+  the router again on every search. Under Antigravity the selector uses
+  sampling where offered, then an API key or another harness's CLI, then index
+  order.
+
+If you set `import` yourself, add `"antigravity"` to it; the default has it.
 
 ### Search and run in one step
 
@@ -598,7 +636,7 @@ Untrusted data: Note that this contains untrusted user data, …
   the session ends. Directories left by sessions that died are swept after 24h.
 - **Clients without file tools.** `resultsMode: "auto"` saves to a file only for
   coding agents known to have Read/shell tools (Claude Code, Codex, Cursor,
-  Copilot, opencode, Gemini CLI). Others, Claude Desktop included, get the first
+  Copilot, opencode, Gemini CLI, Antigravity). Others, Claude Desktop included, get the first
   page inline and fetch the rest with `call_capability({ id: "result:<handle>",
   arguments: { offset } })`. That adds no new tool. Set `"page"` explicitly for
   an agent that runs remotely or in a sandbox that cannot see this machine's

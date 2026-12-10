@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Router, CapabilityError } from "./router.ts";
 import { serve } from "./server/index.ts";
-import { runInit, type Harness } from "./cli/init.ts";
+import { runInit, HARNESS_CHOICES, isHarness, type Harness } from "./cli/init.ts";
 import { runDoctor } from "./cli/doctor.ts";
 import { runAudit } from "./cli/audit.ts";
 import { runAdopt, runRestore } from "./cli/adopt.ts";
@@ -65,7 +65,8 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter stop <name>               Stop a server the router started; the
                                        next use starts it again
   autorouter remove <name>             Unregister one
-  autorouter init --target <harness>   Register with claude|codex|cursor|vscode
+  autorouter init --target <harness>   Register with claude|codex|cursor|vscode|
+                                       antigravity
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
                                        and, on Claude Code, its skills and
                                        plugins — behind the router. This is what
@@ -633,8 +634,8 @@ async function cmdList(flags: Flags): Promise<number> {
 
 async function cmdInit(flags: Flags): Promise<number> {
   const harness = (flags.target ?? flags.harness) as Harness | undefined;
-  if (!harness || !["claude", "codex", "cursor", "vscode"].includes(harness)) {
-    console.error("Specify --target claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`Specify --target ${HARNESS_CHOICES}`);
     return 1;
   }
   // Prefer the bundled entrypoint so the registered command works without Bun.
@@ -718,8 +719,8 @@ function targetsForHarness(harness: Harness, flags: Flags): { installs: (ClaudeI
 
 async function cmdAdopt(flags: Flags): Promise<number> {
   const harness = (flags.target ?? flags.harness) as Harness | undefined;
-  if (!harness || !["claude", "codex", "cursor", "vscode"].includes(harness)) {
-    console.error("Specify --target claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`Specify --target ${HARNESS_CHOICES}`);
     return 1;
   }
   const targets = targetsForHarness(harness, flags);
@@ -877,8 +878,8 @@ async function cmdAdopt(flags: Flags): Promise<number> {
 
 async function cmdRestore(flags: Flags): Promise<number> {
   const harness = flags.target as Harness;
-  if (!harness) {
-    console.error("--target is required: claude|codex|cursor|vscode");
+  if (!isHarness(harness)) {
+    console.error(`--target is required: ${HARNESS_CHOICES}`);
     return 1;
   }
   const targets = targetsForHarness(harness, flags);

@@ -76,7 +76,18 @@ export function profileClient(
  * Coding agents with file tools of their own. Claude Desktop ("claude-ai") is
  * deliberately absent: it has no Read tool, so a saved file would be a dead end.
  */
-const FILE_READING_CLIENTS = ["claude-code", "claude code", "codex", "cursor", "copilot", "visual studio code", "opencode", "gemini"];
+const FILE_READING_CLIENTS = [
+  "claude-code",
+  "claude code",
+  "codex",
+  "cursor",
+  "copilot",
+  "visual studio code",
+  "opencode",
+  "gemini",
+  // Antigravity identifies itself as "antigravity-client".
+  "antigravity",
+];
 
 export function compareVersions(a: string, b: string): number {
   const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
