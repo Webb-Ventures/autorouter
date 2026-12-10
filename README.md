@@ -383,6 +383,48 @@ which writes this, and you can write it by hand just as well:
   `.mcp.json`, and dropped on adoption: an http entry there is trusted because
   it runs nothing, and this must not become a way around that.
 
+### Changing a server
+
+`autorouter set` changes what you name and keeps the rest of the entry — its
+`oauth` block, the other env keys, a sign-in command. (`add` under the same
+name replaces the entry outright.)
+
+```sh
+autorouter set linear --url https://mcp.linear.app/sse
+autorouter set foo --env API_KEY='${API_KEY}' --unset-env OLD_KEY
+autorouter set foo -- npx -y foo-mcp@2                 # a new command line
+autorouter set api --header Authorization='Bearer …' --unset-header X-Old
+autorouter set ws --ready-timeout 120 --cwd ~/srv      # a local http server's start block
+autorouter set stripe --json '{"oauth":{"clientId":"…"}}'   # any field; null removes one
+```
+
+The change is saved, the server is started or reached to check it still
+answers, and running sessions reconnect to that one server. On a local http
+server `--env`, `--cwd` and `-- <command>` edit its `start` block, and the
+running process is replaced. The result names the fields that changed, never
+their values. Only entries in the router's own config can be changed this way;
+one a harness still owns is edited there, or adopted first.
+
+### Updating a server
+
+`autorouter update <name>…` brings servers up to date, where plain
+`autorouter update` upgrades the router itself:
+
+```sh
+autorouter update semble workspace     # these servers
+autorouter update --servers            # every server
+```
+
+For each one it fetches a newer release where the launcher has a way to ask —
+`uvx` is told to look again, `bunx` has its reused install cleared, and `npx`
+already checks on every launch — then restarts a server the router runs, lists
+what it offers now, and reports the version before and after. A version pinned
+in the command (`foo@1.2.3`) is left alone and the `set` that moves it is
+printed. For any other launcher (a binary, a wrapper script, docker) the server
+is restarted and re-listed, and updating the program is yours to do. Running
+sessions drop the process they were holding and reconnect to the new one within
+a few seconds; only the updated servers are asked again.
+
 **You can also just use the harness.** `claude mcp add foo …` still works: a
 running router notices the harness config changed, moves the entry into its own
 config with the usual backup, and tells you on the next search. So there is no
@@ -396,6 +438,8 @@ because a tool definition is context on every request and `autorouter add`
 covers the same ground. Registering a stdio server means this machine will run
 that command from then on, so the first call only reports what would be
 registered; it takes a second call with `confirm: true` to write anything.
+With `update: true` the same tool changes an existing server the way
+`autorouter set` does, behind the same confirmation.
 
 ### Sessions that are already running
 
@@ -679,6 +723,10 @@ autorouter add foo -- npx -y foo-mcp
 autorouter add ws --url http://localhost:8000/mcp --env K=V -- uvx workspace-mcp --transport streamable-http
 autorouter start ws                                 # start it now instead of on first use
 autorouter stop ws                                  # stop a server the router started
+autorouter set linear --url https://mcp.linear.app/sse   # change one field, keep the rest
+autorouter set foo --env K=V --unset-env OLD        # or -- <cmd> … for a new command line
+autorouter update foo ws                            # newest release of these servers, restarted
+autorouter update --servers                         # every server
 autorouter remove linear
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
@@ -691,7 +739,7 @@ autorouter restore --project                        # take that back
 autorouter approve playwright                       # let the router launch a repo stdio server
 autorouter repair                                   # what older adopts moved out of repos (--apply)
 
-autorouter update                                   # upgrade in place
+autorouter update                                   # upgrade autorouter in place
 autorouter update --check                           # is there a newer version?
 
 autorouter login                                    # which servers need a grant
@@ -705,7 +753,8 @@ autorouter logout remote-server                     # forget a stored grant
 ## Updating
 
 `autorouter update` upgrades in place, using the package manager that installed
-the copy you are running:
+the copy you are running (with server names it updates those instead: see
+[Updating a server](#updating-a-server)):
 
 ```sh
 autorouter update            # detect, then upgrade

@@ -213,14 +213,16 @@ describe("autorouter login", () => {
 });
 
 describe("oauth: state, discovery and pre-registered clients", () => {
-  test("issues a fresh CSRF state each time and persists it", async () => {
+  test("issues a fresh CSRF state each time, and keeps it out of the shared file", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
     const a = await provider.state!();
-    expect((await readAuth("datadog")).state).toBe(a);
+    expect(provider.pendingState).toBe(a);
     const b = await provider.state!();
     // A reused state would let a callback from an abandoned attempt validate.
     expect(b).not.toBe(a);
-    expect((await readAuth("datadog")).state).toBe(b);
+    expect(provider.pendingState).toBe(b);
+    // Every router on the machine reads and writes that file.
+    expect(await readAuth("datadog")).toEqual({});
   });
 
   test("caches and returns discovery state", async () => {
@@ -243,12 +245,16 @@ describe("oauth: state, discovery and pre-registered clients", () => {
 
   test("invalidateCredentials('verifier') drops the state with it", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
+    // What a version that still wrote them to the file left behind.
+    await writeAuth("datadog", { codeVerifier: "old", state: "old" });
     await provider.saveCodeVerifier("v");
     await provider.state!();
     await provider.invalidateCredentials("verifier");
     const stored = await readAuth("datadog");
     expect(stored.codeVerifier).toBeUndefined();
     expect(stored.state).toBeUndefined();
+    expect(provider.pendingState).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow(/autorouter login datadog/);
   });
 
   test("invalidateCredentials keeps the file at 0600", async () => {
