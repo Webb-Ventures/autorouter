@@ -4,6 +4,7 @@ import { Flow } from "@/components/Flow";
 import { Footer } from "@/components/Footer";
 import { Glyph } from "@/components/Glyph";
 import { InstallCommand } from "@/components/InstallCommand";
+import { JsonLd } from "@/components/JsonLd";
 import { Logo } from "@/components/Logo";
 import { Masthead } from "@/components/Masthead";
 import { Meter } from "@/components/Meter";
@@ -129,11 +130,7 @@ const HITS = [
 export default function Home() {
   return (
     <>
-      <script
-        type="application/ld+json"
-        // "<" is escaped so no string in the data can close the script element.
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }}
-      />
+      <JsonLd data={structuredData} />
       <a className="skip" href="#main">
         Skip to content
       </a>
@@ -423,7 +420,7 @@ export default function Home() {
             <Quickstart />
             <p className="fine after">
               Then run <code>autorouter doctor</code> to see what you saved.{" "}
-              <a href={`${SITE.repo}#readme`}>Read the docs</a>
+              <a href="/docs/getting-started">Read the docs</a>
             </p>
           </div>
         </section>
@@ -501,7 +498,7 @@ export default function Home() {
               <p>Everything on this page, MIT licensed.</p>
               <ul className="checks">
                 <li>Unlimited servers, skills and plugins</li>
-                <li>Claude Code, Codex, Cursor and VS Code</li>
+                <li>Claude Code, Codex, Cursor, VS Code and Antigravity</li>
                 <li>
                   <code>doctor</code> and <code>audit</code> reports
                 </li>
@@ -530,13 +527,24 @@ export default function Home() {
               </a>
             </article>
           </div>
+          {SITE.donate.url && (
+            <div className="support reveal">
+              <p>
+                autorouter is free, and donations pay for the time to build it. Payment is handled by Stripe, and you
+                choose the amount.
+              </p>
+              <a className="btn btn-ghost" href={SITE.donate.url} rel="noopener">
+                Donate
+              </a>
+            </div>
+          )}
         </section>
 
         <section id="faq" className="section split faq">
           <div className="split-text reveal">
             <h2>Questions</h2>
             <p>
-              Anything else is in the <a href={`${SITE.repo}#readme`}>documentation</a>, or ask in{" "}
+              Anything else is in the <a href="/docs">documentation</a>, or ask in{" "}
               <a href={`${SITE.repo}/issues`}>GitHub issues</a>.
             </p>
           </div>
@@ -562,14 +570,14 @@ export default function Home() {
             <a className="btn btn-primary" href="#get-started">
               Get started
             </a>
-            <a className="btn btn-ghost" href={`${SITE.repo}#readme`}>
+            <a className="btn btn-ghost" href="/docs">
               Read the docs
             </a>
           </div>
         </section>
       </main>
 
-      <Footer />
+      <Footer notes />
     </>
   );
 }
