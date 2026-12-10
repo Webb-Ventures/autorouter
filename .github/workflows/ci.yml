@@ -1,16 +1,21 @@
+# Checks pull requests and pushes to main. dev.yml and deploy.yml run the same checks before
+# each deploy (workflow_call).
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# github.workflow is the caller's name when dev.yml or deploy.yml calls this, so a deploy's checks and
+# CI's own run on the same push don't cancel each other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,29 +29,98 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
         with:
-          bun-version: latest
+          version: 10
 
-      - run: bun install --frozen-lockfile
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      # Only the CLI's own dependencies are needed here, not the site's or the
+      # infrastructure's.
+      - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
       - name: Typecheck
-        run: bun run typecheck
+        run: pnpm run typecheck
 
       - name: Test
-        run: bun test
+        run: pnpm test
 
       - name: Build
-        run: bun run build
+        run: pnpm run build
 
-      # The build targets Node so `npx` works for people without Bun; make sure
-      # the artifact actually runs there, not just under the toolchain that made it.
+      # The tests above run the source. These put the file that gets published through
+      # the ones that launch the real router over a real pipe.
+      - name: Test the built CLI
+        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
+        env:
+          AUTOROUTER_TEST_CLI: dist/cli.js
+
+      # People run the build with `npx` on whatever Node they have; make sure it starts
+      # on an older one than the toolchain that made it.
       - uses: actions/setup-node@v5
         with:
           node-version: "20"
 
-      - name: Smoke-test the Node build
+      - name: Smoke-test the build on Node 20
         run: node dist/cli.js --version
+
+  # The landing page and the Pulumi program are private packages in the pnpm workspace,
+  # each with its own dependencies. Neither is part of the published CLI, and their
+  # tests (Vitest) are not part of the root suite above.
+  site:
+    name: site build and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - run: pnpm install --frozen-lockfile --filter @autorouter/site
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Test
+        run: pnpm test
+
+  infra:
+    name: infra typecheck and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/pulumi
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm test
 
   package:
     name: package contents
@@ -54,19 +128,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
         with:
-          bun-version: latest
+          version: 10
 
       - uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "22"
 
-      - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: pnpm install --frozen-lockfile --filter autorouter-mcp
+      - run: pnpm run build
 
       - name: Verify the published tarball
         run: npm pack --dry-run
+
+      # site/ and infra/ share this repo as workspace packages. Nothing of theirs may
+      # ship: not a file, and not a dependency in the CLI's package.json.
+      - name: Check that only the CLI is packed
+        run: node .github/scripts/check-package-contents.mjs
 
       # server.json's version and the npm identifier are what the registry
       # verifies against package.json; a mismatch only shows up at release time.

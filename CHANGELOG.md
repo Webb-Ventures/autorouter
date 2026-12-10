@@ -6,8 +6,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The published `dist/cli.js` is bundled with esbuild instead of Bun. The source,
+  the dependencies and their versions are the same; only the bundler differs.
+- A source checkout is now installed and built with pnpm
+  (`pnpm install && pnpm run build`), and `autorouter update` says so. Registering
+  the router from a checkout (`init`) writes the runtime and flags it was started
+  with, rather than assuming Bun.
+
 ### Added
 
+- Antigravity is a supported harness. `autorouter init --target antigravity`
+  registers the router in `~/.gemini/config/mcp_config.json` and adds the primer
+  to `~/.gemini/GEMINI.md`; `adopt`, `restore`, auto-adopt and `doctor` cover it
+  like the others. Its servers are imported by default (`"antigravity"` in
+  `import`), including ones `agy mcp add` writes with `serverUrl`, and its
+  skills (`~/.gemini/config/skills`, `.agents/skills`) are indexed. Large
+  results are saved to a file under Antigravity, as for other coding agents.
+- `autorouter set <name>` changes a registered server and keeps the rest of
+  its entry: `--url`, `--env K=V` / `--unset-env K`, `--header K=V` /
+  `--unset-header K`, `--cwd`, `--ready-timeout`, `-- <command> <args…>` for a
+  new command line, and `--json '{…}'` to merge any field (null removes one).
+  Before, the only way was `add` under the same name, which replaced the entry
+  and dropped whatever was not retyped (the `oauth` block, other env keys). The
+  server is checked afterwards, a local http server whose `start` block changed
+  is restarted, and running sessions reconnect to that one server. The result
+  lists the changed fields by name, not value. `edit` is an alias.
+- `autorouter update <name>…` and `autorouter update --servers` update servers
+  rather than the router: a newer release is fetched where the launcher can be
+  asked for one (`uvx --refresh`, clearing `bunx`'s reused install; `npx`
+  already checks on each launch), a server the router runs is restarted, and
+  the version before and after is reported. A pinned version is left alone and
+  the `set` that moves it is printed. Running sessions drop the process they
+  held for an updated server and ask only those servers again.
+- The `add_server` tool takes `update: true` to change an existing server from
+  inside a session, behind the same `confirm: true` step.
+- `autorouter add` takes `--header K=V` (repeatable) for an http server.
 - Running sessions pick up new servers on their own. A `serve` process looks
   for a changed config, grant or reindex request every few seconds
   (`watchSec`, default 5, `AUTOROUTER_WATCH_SEC`; 0 turns it off), rebuilds,
@@ -51,6 +86,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `autorouter login` on an http server that has no OAuth at all (Workspace MCP in
+  its default mode) says so, instead of asking for a hand-registered OAuth app
+  or opening a browser on an `/authorize` that returns 404.
+- `autorouter login` on a server whose address does not answer (a plugin still
+  holding its placeholder host until its setup is run) says the host could not
+  be reached, instead of asking for a hand-registered OAuth app.
+- `autorouter login` starts a server the router manages before asking what it
+  supports, and restarts it when its `start` block changed, so turning on a
+  server's OAuth mode in `start.env` and logging in is one step.
+- `autorouter login` no longer fails with `Invalid code_verifier` (Stripe's
+  wording; other providers say `invalid_grant`) while other sessions are open.
+  The login kept its PKCE verifier, state and newly registered client in the
+  grant file every router shares, and a router that tried to connect to the
+  still-unauthorized server wrote its own over them. They now stay in the
+  process that started the request, a background connection no longer
+  registers a client or starts an authorization request, and a new grant is
+  stored together with the client it was issued to.
 - `adopt` no longer disables plugins that contribute things the router cannot
   stand in for. It read only `.claude-plugin/plugin.json`, so the official
   `*-lsp` plugins (no plugin.json; their marketplace entry declares
@@ -155,6 +207,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Pre-release builds on npm. Every change merged to `main` is published as
+  `autorouter-mcp@dev` (`npx autorouter-mcp@dev`), versioned `X.Y.Z-dev.N`. `latest` is
+  untouched and `autorouter update` never moves an install onto one.
 - More than one Claude Code install per machine. Every Claude path follows
   `CLAUDE_CONFIG_DIR` the way Claude Code does: `settings.json`, `skills/`,
   `plugins/`, transcripts and `CLAUDE.md` come from that dir, and so does

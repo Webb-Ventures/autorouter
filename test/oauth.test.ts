@@ -1,5 +1,7 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, stat, readFile } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, stat, readFile, readdir, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -17,7 +19,7 @@ import {
   clearScopeChallenge,
 } from "../src/config/oauth.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
-import { chooseScopes, summarizeScopes } from "../src/cli/login.ts";
+import { chooseScopes, probeOAuth, runLogin, summarizeScopes, usesNoOAuth } from "../src/cli/login.ts";
 import { isReadOnlyScope, readOnlyScopes, requestableScopes } from "../src/config/scopes.ts";
 
 let home: string;
@@ -57,14 +59,14 @@ describe("oauth token store", () => {
     // write could silently widen permissions on a bearer token.
     await writeAuth("linear", { codeVerifier: "v" });
     await writeAuth("linear", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const files = await Bun.$`ls ${oauthDir()}`.text();
+    const files = (await readdir(oauthDir())).join("\n");
     const path = join(oauthDir(), files.trim().split("\n")[0]!);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   test("sanitises namespaced server names into one path segment", async () => {
     await writeAuth("plugin:datadog:mcp", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const listing = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const listing = ((await readdir(oauthDir())).join("\n")).trim();
     expect(listing).not.toContain("/");
     expect(await hasAuth("plugin:datadog:mcp")).toBe(true);
   });
@@ -110,9 +112,142 @@ describe("oauth token store", () => {
 
   test("readAuth tolerates a corrupt file instead of throwing", async () => {
     await writeAuth("datadog", { codeVerifier: "v" });
-    const files = (await Bun.$`ls ${oauthDir()}`.text()).trim();
-    await Bun.write(join(oauthDir(), files), "{ not json");
+    const files = ((await readdir(oauthDir())).join("\n")).trim();
+    await writeFile(join(oauthDir(), files), "{ not json");
     expect(await readAuth("datadog")).toEqual({});
+  });
+});
+
+describe("a server with no OAuth", () => {
+  type Extra = (path: string, origin: string) => Response | undefined;
+  const servers: Server[] = [];
+  const stopAll = () => {
+    for (const s of servers.splice(0)) {
+      s.closeAllConnections();
+      s.close();
+    }
+  };
+  afterEach(stopAll);
+
+  /** Answers `initialize` with no credentials and 404s everything else, as Workspace MCP's legacy mode does. */
+  async function plain(extra?: Extra) {
+    const seen: string[] = [];
+    const server = createServer(async (req, res) => {
+      const origin = `http://${req.headers.host}`;
+      const { pathname } = new URL(req.url ?? "/", origin);
+      seen.push(`${req.method} ${pathname}`);
+      req.resume();
+      const answer =
+        extra?.(pathname, origin) ??
+        (pathname === "/mcp" && req.method === "POST"
+          ? Response.json({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "plain", version: "0" } },
+            })
+          : new Response("not found", { status: 404 }));
+      res.writeHead(answer.status, Object.fromEntries(answer.headers));
+      res.end(Buffer.from(await answer.arrayBuffer()));
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    const entry = normalizeServer("plain", { url }, "config") as Extract<
+      NonNullable<ReturnType<typeof normalizeServer>>,
+      { transport: "http" }
+    >;
+    return { url, entry, seen };
+  }
+
+  async function login(raw: Record<string, unknown>, opts: { force?: boolean } = {}) {
+    const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
+    await writeFile(join(cwd, ".autorouter.json"), JSON.stringify({ import: [], servers: { plain: raw } }));
+    const prevCfg = process.env.AUTOROUTER_CONFIG;
+    delete process.env.AUTOROUTER_CONFIG;
+    try {
+      return await runLogin({ server: "plain", cwd, ...opts });
+    } finally {
+      if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  test("login says there is nothing to log in to, instead of asking for an OAuth app", async () => {
+    const { url } = await plain();
+    const result = await login({ url });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).not.toContain("dynamic client registration");
+    expect(result.message).not.toContain('"oauth" block');
+    // Nothing was granted, so the automatic reindex must not fire.
+    expect(result.authorized).toBeFalsy();
+  });
+
+  test("a configured client does not send the browser to an /authorize that is not there", async () => {
+    const { url } = await plain();
+    const result = await login({ url, oauth: { clientId: "abc.apps.example" } });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).toContain('The "oauth" block on plain in the config is not used');
+  });
+
+  test("a server that wants a grant is not mistaken for one", async () => {
+    const { entry, seen } = await plain((path) =>
+      path === "/mcp" ? new Response("unauthorized", { status: 401 }) : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+    // The 401 settles it; discovery is left to the real flow.
+    expect(seen).toEqual(["POST /mcp"]);
+  });
+
+  test("published authorization metadata means there is something to log in to", async () => {
+    const { entry } = await plain((path, origin) =>
+      path === "/.well-known/oauth-authorization-server"
+        ? Response.json({
+            issuer: origin,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            response_types_supported: ["code"],
+          })
+        : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+  });
+
+  test("so does an /authorize endpoint with no metadata in front of it", async () => {
+    const { entry } = await plain((path) =>
+      path === "/authorize" ? new Response("missing client_id", { status: 400 }) : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+  });
+
+  test("an unreachable server is neither: it is unreachable", async () => {
+    const { entry } = await plain();
+    stopAll();
+    expect(await usesNoOAuth(entry)).toBe(false);
+    expect(await probeOAuth(entry)).toEqual({ unreachable: expect.any(String) });
+  });
+
+  test("a slow server is left for the normal flow, not called unreachable", async () => {
+    const { entry } = await plain();
+    const slow = (async () => {
+      throw Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+    }) as unknown as typeof fetch;
+    expect(await probeOAuth(entry, slow)).toBe("some");
+  });
+
+  /**
+   * A plugin that ships its address as a placeholder until its setup runs
+   * (Datadog's is `https://not-setup/v1/mcp`). The old answer was to go and
+   * register an OAuth app, which nothing about the situation called for.
+   */
+  test("login on a host that does not exist says so, and keeps the grant --force would replace", async () => {
+    await writeAuth("plain", { tokens: { access_token: "kept", token_type: "Bearer" } });
+    const result = await login({ url: "https://not-setup/v1/mcp" }, { force: true });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("could not reach https://not-setup/v1/mcp");
+    expect(result.message).not.toContain("dynamic client registration");
+    expect((await readAuth("plain")).tokens?.access_token).toBe("kept");
   });
 });
 
@@ -120,7 +255,7 @@ describe("autorouter login", () => {
   test("rejects an unknown server by name, listing the real ones", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { real: { url: "https://example.com/mcp" } } }),
     );
@@ -139,7 +274,7 @@ describe("autorouter login", () => {
   test("refuses OAuth-only flags on a stdio server instead of ignoring them", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { local: { command: "echo", args: ["hi"] } } }),
     );
@@ -159,7 +294,7 @@ describe("autorouter login", () => {
   test("does not clobber an existing grant without --force", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { remote: { url: "https://example.com/mcp" } } }),
     );
@@ -185,7 +320,7 @@ describe("autorouter login", () => {
     // changes what the router can reach and a reindex is not free.
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({
         import: [],
@@ -213,14 +348,16 @@ describe("autorouter login", () => {
 });
 
 describe("oauth: state, discovery and pre-registered clients", () => {
-  test("issues a fresh CSRF state each time and persists it", async () => {
+  test("issues a fresh CSRF state each time, and keeps it out of the shared file", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
     const a = await provider.state!();
-    expect((await readAuth("datadog")).state).toBe(a);
+    expect(provider.pendingState).toBe(a);
     const b = await provider.state!();
     // A reused state would let a callback from an abandoned attempt validate.
     expect(b).not.toBe(a);
-    expect((await readAuth("datadog")).state).toBe(b);
+    expect(provider.pendingState).toBe(b);
+    // Every router on the machine reads and writes that file.
+    expect(await readAuth("datadog")).toEqual({});
   });
 
   test("caches and returns discovery state", async () => {
@@ -243,12 +380,16 @@ describe("oauth: state, discovery and pre-registered clients", () => {
 
   test("invalidateCredentials('verifier') drops the state with it", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
+    // What a version that still wrote them to the file left behind.
+    await writeAuth("datadog", { codeVerifier: "old", state: "old" });
     await provider.saveCodeVerifier("v");
     await provider.state!();
     await provider.invalidateCredentials("verifier");
     const stored = await readAuth("datadog");
     expect(stored.codeVerifier).toBeUndefined();
     expect(stored.state).toBeUndefined();
+    expect(provider.pendingState).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow(/autorouter login datadog/);
   });
 
   test("invalidateCredentials keeps the file at 0600", async () => {
@@ -257,7 +398,7 @@ describe("oauth: state, discovery and pre-registered clients", () => {
       clientInformation: { client_id: "cid" } as any,
     });
     await new FileTokenStore("datadog", 33418, () => {}).invalidateCredentials("tokens");
-    const file = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const file = ((await readdir(oauthDir())).join("\n")).trim();
     expect((await stat(join(oauthDir(), file))).mode & 0o777).toBe(0o600);
   });
 

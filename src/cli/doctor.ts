@@ -5,7 +5,7 @@ import { buildCatalog, saveCatalog } from "../catalog/build.ts";
 import { apiBackend, inferProvider, providerForModel } from "../selector/backends.ts";
 import { createProvider } from "../index/embeddings.ts";
 import { runAdopt } from "./adopt.ts";
-import type { Harness } from "./init.ts";
+import { HARNESSES, type Harness } from "./init.ts";
 import { hasAuth } from "../config/oauth.ts";
 import { isManaged } from "../util/managed.ts";
 import { promptList } from "../server/prompts.ts";
@@ -315,8 +315,6 @@ export async function runDoctor(cwd: string): Promise<string> {
 
   return lines.join("\n");
 }
-
-const HARNESSES: Harness[] = ["claude", "codex", "cursor", "vscode"];
 
 /** The active install first, then every other ~/.claude* install found. */
 function claudeInstallsForDoctor(active: ClaudeInstall = claudeInstall()): ClaudeInstall[] {

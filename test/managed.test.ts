@@ -1,17 +1,23 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseAddSpec, runAdd, runRemove } from "../src/cli/add.ts";
 import { runAdopt } from "../src/cli/adopt.ts";
+import { runLogin } from "../src/cli/login.ts";
 import { connect } from "../src/catalog/providers/mcp.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
 import { resolveConfig } from "../src/config/resolve.ts";
 import { ConnectionPool } from "../src/server/dispatch.ts";
 import { ensureManaged, isManaged, stopManaged, type ManagedEntry } from "../src/util/managed.ts";
+import { HTTP_FIXTURE as FIXTURE, node } from "./support.ts";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-http-server.ts");
+/** The fixture is TypeScript: Node runs it through tsx, as the router would be told to. */
+const start = (...args: string[]) => node(FIXTURE, ...args);
 
 let dir: string;
 let home: string;
@@ -45,8 +51,7 @@ function managed(greeting = "hello", extraArgs: string[] = [], name = "local"): 
     {
       url,
       start: {
-        command: process.execPath,
-        args: [FIXTURE, String(port), ...extraArgs],
+        ...start(String(port), ...extraArgs),
         env: { GREETING: greeting, BOOT_LOG: bootLog },
         readyTimeoutSec: 20,
       },
@@ -176,8 +181,7 @@ describe("add", () => {
       {
         name: "local",
         url,
-        command: process.execPath,
-        args: [FIXTURE, String(port)],
+        ...start(String(port)),
         env: { GREETING: "added", BOOT_LOG: bootLog },
       },
       dir,
@@ -199,18 +203,18 @@ describe("lifecycle", () => {
     await Promise.all(Array.from({ length: 6 }, () => ensureManaged(entry)));
     expect(await boots()).toBe(1);
     // A later client finds it running and leaves it alone.
-    expect(await whoami(entry)).toStartWith("hello from ");
+    expect(await whoami(entry)).toMatch(/^hello from /);
     expect(await boots()).toBe(1);
   }, 30_000);
 
   test("waits for a server that is slow to open its port", async () => {
     const entry = managed("slow", ["--delay", "1500"]);
-    expect(await whoami(entry)).toStartWith("slow from ");
+    expect(await whoami(entry)).toMatch(/^slow from /);
   }, 30_000);
 
   test("an edited start block restarts it", async () => {
     await ensureManaged(managed("before"));
-    expect(await whoami(managed("after"))).toStartWith("after from ");
+    expect(await whoami(managed("after"))).toMatch(/^after from /);
     expect(await boots()).toBe(2);
   }, 30_000);
 
@@ -237,20 +241,39 @@ describe("lifecycle", () => {
   }, 30_000);
 
   test("a server someone else started is used, and is not ours to stop", async () => {
-    const foreign = Bun.spawn([process.execPath, FIXTURE, String(port)], {
+    const { command, args } = start(String(port));
+    const foreign = spawn(command, args, {
       env: { ...process.env, GREETING: "foreign" },
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
-      for (let i = 0; i < 100 && !(await listening()); i++) await Bun.sleep(100);
-      expect(await whoami(managed("ours"))).toStartWith("foreign from ");
+      for (let i = 0; i < 100 && !(await listening()); i++) await sleep(100);
+      expect(await whoami(managed("ours"))).toMatch(/^foreign from /);
       expect(await boots()).toBe(0);
       expect(await stopManaged(url)).toBe(false);
       expect(await listening()).toBe(true);
     } finally {
       foreign.kill();
-      await foreign.exited;
+      await once(foreign, "exit");
     }
+  }, 30_000);
+
+  test("login starts it before asking what it supports", async () => {
+    const { start } = managed("login");
+    await writeFile(
+      process.env.AUTOROUTER_CONFIG!,
+      JSON.stringify({
+        import: [],
+        servers: { local: { url, start: { command: start.command, args: start.args, env: start.env } } },
+      }),
+    );
+    expect(await listening()).toBe(false);
+    const result = await runLogin({ server: "local", cwd: dir });
+    expect(await boots()).toBe(1);
+    // The fixture has no OAuth, which login could only learn from a running server.
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).toContain('"start" block');
   }, 30_000);
 
   test("a pooled connection survives the server being stopped", async () => {
@@ -261,7 +284,7 @@ describe("lifecycle", () => {
       expect(await stopManaged(url)).toBe(true);
       expect(await listening()).toBe(false);
       const second: any = await pool.callTool("local", "whoami", {});
-      expect(second.content[0].text).toStartWith("pooled from ");
+      expect(second.content[0].text).toMatch(/^pooled from /);
       expect(second.content[0].text).not.toBe(first.content[0].text);
       expect(await boots()).toBe(2);
     } finally {

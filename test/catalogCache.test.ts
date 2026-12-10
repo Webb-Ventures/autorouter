@@ -1,11 +1,13 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Capability } from "../src/catalog/types.ts";
 import { DEFAULT_CONFIG } from "../src/config/types.ts";
+import { fake } from "./support.ts";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
 
 /**
  * A sandboxed home, cache and router config. Every path the code under test
@@ -196,7 +198,7 @@ describe("a stale cached catalog is rebuilt once", () => {
         import: [],
         skillPaths: [],
         selector: { mode: "off" },
-        servers: { fake: { command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: launches } } },
+        servers: { fake: { ...fake(), env: { FAKE_MCP_LAUNCH_LOG: launches } } },
       }),
     );
     const count = async () => (await readFile(launches, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
@@ -240,7 +242,7 @@ describe("add does not start the new server twice", () => {
       const { runAdd } = await import("../src/cli/add.ts");
       const { loadCatalog } = await import("../src/catalog/build.ts");
       const res = await runAdd(
-        { name: "fake", command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: launches } },
+        { name: "fake", ...fake(), env: { FAKE_MCP_LAUNCH_LOG: launches } },
         dir,
       );
       expect(res.ok).toBe(true);
@@ -356,9 +358,12 @@ describe("embeddings", () => {
 
   test("a stalled endpoint times out instead of hanging", async () => {
     const { createProvider } = await import("../src/index/embeddings.ts");
-    const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    // Accepts the request and never answers it.
+    const server = createServer(() => {});
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const { port } = server.address() as AddressInfo;
     try {
-      const provider = createProvider({ provider: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}` })!;
+      const provider = createProvider({ provider: "openai-compatible", baseUrl: `http://127.0.0.1:${port}` })!;
       // Raced against a deadline of its own, so a regression fails here rather
       // than hanging the run on a request that never ends.
       const outcome = await Promise.race([
@@ -370,7 +375,8 @@ describe("embeddings", () => {
       ]);
       expect(outcome).toBe("rejected");
     } finally {
-      server.stop(true);
+      server.closeAllConnections();
+      server.close();
     }
   });
 
@@ -413,21 +419,20 @@ describe("picking up a change without asking every server again", () => {
         process.env.AUTOROUTER_CONFIG!,
         JSON.stringify({ import: [], skillPaths: [], selector: { mode: "off" }, servers }),
       );
-    const fake = (log: string, extra: Record<string, string> = {}) => ({
-      command: "bun",
-      args: [FIXTURE],
+    const logged = (log: string, extra: Record<string, string> = {}) => ({
+      ...fake(),
       env: { FAKE_MCP_LAUNCH_LOG: log, ...extra },
     });
     try {
       const { Router } = await import("../src/router.ts");
-      await write({ first: fake(a) });
+      await write({ first: logged(a) });
       const router = await Router.create({ cwd: dir, force: true });
       try {
         expect(await lines(a)).toBe(1);
         expect(await router.sourcesChanged()).toBe(false);
 
         // What `autorouter add` in another terminal leaves behind.
-        await write({ first: fake(a), second: fake(b) });
+        await write({ first: logged(a), second: logged(b) });
         expect(await router.sourcesChanged()).toBe(true);
         expect(await router.refresh()).toBe(true);
         expect(router.get("mcp:second/run_sql_query")).toBeDefined();
@@ -437,7 +442,7 @@ describe("picking up a change without asking every server again", () => {
         expect(await router.sourcesChanged()).toBe(false);
 
         // An edited entry is a different server as far as the build can tell.
-        await write({ first: fake(a, { EXTRA: "1" }), second: fake(b) });
+        await write({ first: logged(a, { EXTRA: "1" }), second: logged(b) });
         await router.refresh();
         expect([await lines(a), await lines(b)]).toEqual([2, 1]);
 
@@ -461,7 +466,7 @@ describe("picking up a change without asking every server again", () => {
         import: [],
         skillPaths: [],
         selector: { mode: "off" },
-        servers: { fake: { command: "bun", args: [FIXTURE], env: { FAKE_MCP_LAUNCH_LOG: log } } },
+        servers: { fake: { ...fake(), env: { FAKE_MCP_LAUNCH_LOG: log } } },
       }),
     );
     try {

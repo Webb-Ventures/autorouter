@@ -92,7 +92,7 @@ export type ServerSpec =
 export type ServerEntry = ServerSpec & {
   /** Stable id used in capability ids, e.g. "supabase". */
   name: string;
-  /** Which adapter contributed it: "claude" | "codex" | "cursor" | ... */
+  /** Which adapter contributed it: "claude" | "codex" | "cursor" | "antigravity" | ... */
   origin: string;
   disabled?: boolean;
 };
@@ -254,9 +254,9 @@ export type RouterConfig = {
 };
 
 export const DEFAULT_CONFIG: RouterConfig = {
-  import: ["claude", "codex", "cursor", "vscode", "plugins", "cmux"],
+  import: ["claude", "codex", "cursor", "vscode", "antigravity", "plugins", "cmux"],
   servers: {},
-  skillPaths: ["~/.claude/skills", ".claude/skills", "~/.config/skills"],
+  skillPaths: ["~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills", ".agents/skills"],
   exclude: [],
   alwaysExpose: [],
   confirm: [],

@@ -243,7 +243,7 @@ function cannotUpdate(install: Install, pkg: string): string {
   if (install.kind === "source") {
     return (
       `This is a checkout running from source (${install.dir}), not a package install.\n` +
-      `  Update it with: git -C ${install.dir} pull && bun install && bun run build`
+      `  Update it with: git -C ${install.dir} pull && pnpm install && pnpm run build`
     );
   }
   return (

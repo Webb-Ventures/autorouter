@@ -1,5 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -302,6 +302,98 @@ describe("authorizing with a configured oauth block", () => {
   });
 });
 
+/**
+ * One router runs per harness session and they all share the grant file. A
+ * login used to keep its PKCE verifier, its state and its freshly registered
+ * client there, and any router that tried to connect to the still-unauthorized
+ * server in the meantime wrote its own over them. The provider then refused
+ * the exchange: Stripe's words are `Invalid code_verifier`.
+ */
+describe("a login while other routers are running", () => {
+  const { createHash } = require("node:crypto") as typeof import("node:crypto");
+  const challengeOf = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
+
+  /** An authorization server with dynamic registration that checks PKCE the way a real one does. */
+  function provider() {
+    let registered = 0;
+    let challenge: string | null = null;
+    const stub = stubFetch({
+      [`${AS}/.well-known/oauth-authorization-server`]: { ...METADATA, registration_endpoint: `${AS}/register` },
+      [`${AS}/register`]: () => [201, { client_id: `client-${++registered}`, redirect_uris: ["http://localhost:33418/callback"] }],
+      [`${AS}/token`]: (body: URLSearchParams) =>
+        challengeOf(body.get("code_verifier") ?? "") === challenge && body.get("client_id") === "client-1"
+          ? [200, { access_token: "at", token_type: "Bearer" }]
+          : [400, { error: "invalid_grant", error_description: "Invalid code_verifier" }],
+    });
+    return {
+      ...stub,
+      registrations: () => registered,
+      sent: (url: URL) => (challenge = url.searchParams.get("code_challenge")),
+    };
+  }
+
+  test("a router connecting mid-login neither registers a client nor starts a request of its own", async () => {
+    const as = provider();
+    const redirects: URL[] = [];
+    const login = new FileTokenStore("stripe", 33418, (url) => void redirects.push(url), undefined, as.fn);
+    expect(await auth(login, { serverUrl: AS, fetchFn: as.fn })).toBe("REDIRECT");
+    as.sent(redirects[0]!);
+    const during = await readAuth("stripe");
+    expect(during.clientInformation?.client_id).toBe("client-1");
+    expect(during.codeVerifier).toBeUndefined();
+    expect(during.state).toBeUndefined();
+
+    // What every other session does when its catalog is rebuilt.
+    for (let i = 0; i < 3; i++) {
+      await expect(auth(backgroundAuth("stripe"), { serverUrl: AS, fetchFn: as.fn })).rejects.toThrow(
+        /autorouter login stripe/,
+      );
+    }
+    expect(as.registrations()).toBe(1);
+    expect(await readAuth("stripe")).toEqual(during);
+
+    expect(await auth(login, { serverUrl: AS, authorizationCode: "the-code", fetchFn: as.fn })).toBe("AUTHORIZED");
+    expect((await readAuth("stripe")).tokens?.access_token).toBe("at");
+  });
+
+  test("with no client on file a background connection asks for a login instead of registering one", async () => {
+    const as = provider();
+    await expect(auth(backgroundAuth("stripe"), { serverUrl: AS, fetchFn: as.fn })).rejects.toThrow(
+      /autorouter login stripe/,
+    );
+    expect(as.registrations()).toBe(0);
+    expect((await readAuth("stripe")).clientInformation).toBeUndefined();
+  });
+
+  /**
+   * Routers started before this fix keep running until their sessions end, and
+   * they still write a verifier, a state and (finding none) a client of their
+   * own into the file. A login has to come through that too.
+   */
+  test("a login survives an older router overwriting the file under it", async () => {
+    const as = provider();
+    const redirects: URL[] = [];
+    const login = new FileTokenStore("stripe", 33418, (url) => void redirects.push(url), undefined, as.fn);
+    expect(await auth(login, { serverUrl: AS, fetchFn: as.fn })).toBe("REDIRECT");
+    as.sent(redirects[0]!);
+    const state = login.pendingState;
+
+    await writeAuth("stripe", {
+      codeVerifier: "someone-elses-verifier",
+      state: "someone-elses-state",
+      clientInformation: { client_id: "client-2" } as any,
+    });
+
+    expect(login.pendingState).toBe(state);
+    expect(redirects[0]!.searchParams.get("state")).toBe(state!);
+    expect(await auth(login, { serverUrl: AS, authorizationCode: "the-code", fetchFn: as.fn })).toBe("AUTHORIZED");
+    const stored = await readAuth("stripe");
+    expect(stored.tokens?.access_token).toBe("at");
+    // The grant is stored with the client it was issued to, or it could never be refreshed.
+    expect(stored.clientInformation?.client_id).toBe("client-1");
+  });
+});
+
 describe("oauth.authorizationParams", () => {
   const authorizeUrl = (host: string) =>
     new URL(
@@ -358,7 +450,7 @@ describe("oauth.authorizationParams", () => {
     // The flow's own parameters are untouched, and state still matches what was stored.
     expect(redirect.searchParams.get("redirect_uri")).toBe("http://localhost:8080/callback");
     expect(redirect.searchParams.get("scope")).toBe("mail.read");
-    expect(redirect.searchParams.get("state")).toBe((await readAuth("gmail")).state!);
+    expect(redirect.searchParams.get("state")).toBe(provider.pendingState!);
   });
 
   test("Google gets what it needs to issue a refresh token, without any config", () => {
@@ -462,7 +554,7 @@ describe("oauth.scopes", () => {
 describe("autorouter login with a configured oauth block", () => {
   async function configure(oauth: unknown): Promise<string> {
     const cwd = await mkdtemp(join(home, "cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { gmail: { url: MCP, oauth } } }),
     );

@@ -9,6 +9,12 @@ that update to the branch, publishes to npm and the
 registries accept the release, so a failed publish never tags an unpublished
 commit.
 
+Nothing is released from `main`. Merging to `main` publishes a pre-release build to npm
+under the `dev` tag and deploys the dev site, and that is all: `latest` on npm, the MCP
+registry, the tag, the GitHub release and [autorouter.dev](https://autorouter.dev) change only
+when `main` is merged into a release branch. See [Pre-releases from main](#pre-releases-from-main)
+and [What a release branch does](#what-a-release-branch-does).
+
 ## One-time setup
 
 Publishing uses **npm trusted publishing** (OIDC) and the MCP registry's
@@ -25,7 +31,7 @@ manually:
 
 ```sh
 npm login
-bun run build
+pnpm run build
 npm publish --access public      # from a clean checkout of the tag
 ```
 
@@ -97,7 +103,7 @@ VERSION=0.2.0
 # 1. move the Unreleased section of CHANGELOG.md under a new heading
 
 # 2. check locally
-bun test && bun run typecheck && bun run build
+pnpm test && pnpm run typecheck && pnpm run build
 
 # 3. commit, create the release branch, and push it
 git commit -am "Release v$VERSION"
@@ -113,6 +119,71 @@ because npm versions and git tags are immutable once out.
 Any later push to the same release branch starts the workflow again. Once its tag
 exists, it must still point to that branch's commit; the workflow refuses to move
 an existing release tag.
+
+## What a release branch does
+
+The push that releases is `main` arriving on `release/vX.Y.Z`: either the branch pushed from
+`main`'s head as above, or a pull request from `main` into a release branch that already
+exists, merged. The pull request is the better of the two when the site's infrastructure
+changed, because it gets the production stack's plan as a comment before anything is merged
+(`infra/pulumi/README.md`, "Deploying from CI").
+
+That push starts two workflows:
+
+- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release.
+- **`deploy.yml`**: the production Pulumi stack and the page at autorouter.dev, when the site,
+  its infrastructure or the lockfile changed. It waits for a reviewer.
+
+Neither starts from `main`, a pull request or a tag, and every job of `deploy.yml` checks that
+it is on a release branch, so a run started by hand from another branch does nothing.
+
+**A release branch with nothing new releases nothing.** Both workflows first ask
+`.github/scripts/release-gate.mjs` whether the branch holds anything the latest release
+doesn't. It doesn't when its commit is already part of an earlier release, or when its files
+are those of the latest one: a branch made by hand at an old commit, or one opened at the
+last release with `main` not merged in yet. The run then ends green, having published and
+deployed nothing, so old code can't go out as a new version.
+
+A release branch can be opened without starting anything by giving its first commit a message
+containing `[skip ci]`; merging `main` into it is then the first push that runs.
+
+The `chore(release)` version commit is pushed by `publish.yml` with the workflow's own token,
+and GitHub starts no workflow for a push made with that token. So it neither publishes again
+nor deploys the site a second time.
+
+## Pre-releases from main
+
+Changes land on `main` by pull request. Every push to it that changes the package (a merged pull
+request, usually) runs the same `publish.yml` and publishes a pre-release build to npm:
+
+```sh
+npx autorouter-mcp@dev --version       # autorouter 0.3.9-dev.57
+npm install -g autorouter-mcp@dev
+```
+
+- **The version** is `<next version>-dev.<run number>`
+  (`.github/scripts/prerelease-version.mjs`). The next version is the patch after the newest
+  release on npm, or `package.json`'s own version when someone has set it ahead of npm for
+  the coming release. The run number makes each build newer than the last, and a pre-release
+  of `X.Y.Z` sorts below `X.Y.Z`, so the real release still wins.
+- **The tag** is `dev`, never `latest`: `npm install autorouter-mcp` and `npx autorouter-mcp`
+  keep giving the last release, and `autorouter update` never moves anyone onto a `dev` build.
+- **Nothing else happens.** No commit (the version is written into the runner's checkout
+  only), no git tag, no GitHub release, nothing sent to the MCP registry.
+- **Only when the package changed.** A push that touches only `site/`, `infra/` or other files
+  the tarball isn't built from publishes nothing; the run's summary says which it was.
+- It runs the same typecheck, tests, build and built-CLI tests as a release before publishing.
+
+It uses the same trusted publisher as a release (same workflow file, no environment), so
+there is nothing more to set up on npmjs.com. That also means anyone who can push to `main`
+can publish a `dev` build: keep the branch protected (require a pull request).
+
+Re-running a run publishes nothing new: the version is the run's, and it is already on npm.
+To take a bad build out of circulation, point the tag back at a good one
+(`npm dist-tag add autorouter-mcp@<version> dev`) or deprecate it (`npm deprecate`).
+
+The same push deploys the dev site, `dev.autorouter.dev`, when the site or its infrastructure
+changed (`infra/pulumi/README.md`, "The dev site"). Production is not touched.
 
 ## If it fails halfway
 

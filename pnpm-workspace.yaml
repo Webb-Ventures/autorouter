@@ -1,0 +1,13 @@
+# The workspace: the published CLI at the root, plus two private packages that are
+# never published and whose dependencies never reach the CLI's package.json.
+packages:
+  - site
+  - infra/pulumi
+
+# pnpm runs install scripts only for the packages named here: wrangler's toolchain
+# (esbuild, sharp, workerd) and Pulumi's protobufjs.
+onlyBuiltDependencies:
+  - esbuild
+  - protobufjs
+  - sharp
+  - workerd

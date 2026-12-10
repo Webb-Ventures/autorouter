@@ -5,15 +5,27 @@ import { ensureDir, readText, writeText } from "../util/fs.ts";
 import { suggestModel } from "../selector/backends.ts";
 import { claudeInstall, claudeSettingsPath, homeDir, stripJsonComments } from "../util/paths.ts";
 import { resolveConfig } from "../config/resolve.ts";
+import { antigravityRulesPath, antigravityWritePath } from "../config/adapters/antigravity.ts";
 import { ResultStore } from "../server/spill.ts";
 
-export type Harness = "claude" | "codex" | "cursor" | "vscode";
+export type Harness = "claude" | "codex" | "cursor" | "vscode" | "antigravity";
+
+/** Every harness that holds MCP server registrations of its own, in report order. */
+export const HARNESSES: Harness[] = ["claude", "codex", "cursor", "vscode", "antigravity"];
+
+/** "claude|codex|…", for usage and error text. */
+export const HARNESS_CHOICES = HARNESSES.join("|");
+
+export function isHarness(value: unknown): value is Harness {
+  return typeof value === "string" && (HARNESSES as string[]).includes(value);
+}
 
 const HARNESS_LABEL: Record<Harness, string> = {
   claude: "Claude Code",
   codex: "Codex CLI",
   cursor: "Cursor",
   vscode: "VS Code / Copilot",
+  antigravity: "Antigravity",
 };
 
 /**
@@ -51,6 +63,9 @@ export async function runInit(opts: {
       break;
     case "vscode":
       notes.push(await writeJsonServer(join(homeDir(), ".vscode", "mcp.json"), "servers", opts, env));
+      break;
+    case "antigravity":
+      notes.push(await writeJsonServer(antigravityWritePath(), "mcpServers", opts, env));
       break;
     case "codex":
       notes.push(await writeCodexServer(opts, env));
@@ -181,6 +196,7 @@ async function writePrimer(harness: Harness): Promise<string> {
     codex: join(homeDir(), ".codex", "AGENTS.md"),
     cursor: join(process.cwd(), ".cursor", "rules", "autorouter.mdc"),
     vscode: join(process.cwd(), ".github", "copilot-instructions.md"),
+    antigravity: antigravityRulesPath(),
   };
   const path = targets[harness];
   await ensureDir(join(path, ".."));
