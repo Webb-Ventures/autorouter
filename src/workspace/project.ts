@@ -85,8 +85,10 @@ export async function planProjectAdopt(
     }
   }
 
+  // Not the router's own skills: Claude Code never loaded those.
   const { capabilities } = await collectSkills(resolved.config.skillPaths, root, {
     includePlugins: false,
+    own: false,
   });
   const overrides = settings.skillOverrides ?? {};
   // Only values autorouter itself wrote are migrated; a user's own

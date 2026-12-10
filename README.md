@@ -257,7 +257,7 @@ when one of its capabilities is first called.
 | kind                         | source                                                          |
 | ---------------------------- | --------------------------------------------------------------- |
 | `tool`, `prompt`, `resource` | every configured MCP server (following `nextCursor` pagination) |
-| `skill`                      | `**/SKILL.md` under your skill paths and plugin `skills/` dirs  |
+| `skill`                      | `**/SKILL.md` under your skill paths, plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) |
 | `command`, `agent`           | plugin `commands/*.md` and `agents/*.md`                        |
 
 Plugin commands and agents are also republished as [slash commands](#slash-commands);
@@ -309,6 +309,41 @@ autorouter approve playwright        # let the router launch a .mcp.json stdio s
 ```
 
 Set `"autoAdoptProject": false` to keep this manual.
+
+## Skills of the router's own
+
+A skill does not have to live in a repo or in a harness's folder. The router
+keeps its own, under `~/.autorouter`, and reads them whatever `skillPaths` says:
+
+```sh
+autorouter skill add ~/notes/skills/incident-triage    # every project, every harness
+autorouter skill add ./release-checklist --project     # this project only
+autorouter skill list
+autorouter skill remove release-checklist --project
+```
+
+| scope | kept in | found from |
+| --- | --- | --- |
+| shared | `~/.autorouter/skills/<name>/` | every project |
+| project (`--project [dir]`) | `~/.autorouter/project-skills/<repo>-<hash>/<name>/` | that repo, its subfolders and its git worktrees |
+
+- **Nothing else changes.** No file is written in the repo, so there is nothing
+  to commit or ignore, and no harness setting is touched: these were never in a
+  harness's prompt, so `adopt` has nothing to hide and leaves them alone.
+- **What a path can be.** A folder holding a `SKILL.md` (the whole folder comes
+  along), a folder of such folders, or one Markdown file, which becomes a skill
+  named for the file. The skill's name is the `name` in its frontmatter, else
+  its folder's.
+- **Copy or link.** A skill is copied, so it keeps working if the original
+  moves. `--link` makes a symbolic link instead, for one you keep editing
+  somewhere else.
+- **Same name twice.** The project's skill wins over a shared one, and both
+  over a harness's or a repo's. Adding a name the store already holds is
+  refused; `--force` replaces it.
+- **By hand.** `autorouter skill dir [--project]` prints the folder. A skill
+  folder put there yourself is picked up like any other.
+
+Running sessions find a new skill within a few seconds, with no reindex.
 
 **Upgrading from an earlier version?** Before this, `adopt` emptied a repo's
 committed `.mcp.json` and moved its servers into the router's global config.
@@ -728,6 +763,13 @@ autorouter set foo --env K=V --unset-env OLD        # or -- <cmd> … for a new 
 autorouter update foo ws                            # newest release of these servers, restarted
 autorouter update --servers                         # every server
 autorouter remove linear
+
+autorouter skill add ~/notes/skills/triage          # a skill for every project, kept in ~/.autorouter
+autorouter skill add ./checklist --project          # for this project only; the repo is not touched
+autorouter skill add ~/notes/skills --link          # every skill in a folder, linked rather than copied
+autorouter skill list                               # shared, and this project's
+autorouter skill remove checklist --project
+autorouter skill dir --project                      # where this project's are kept
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
 autorouter adopt --target claude --servers-only     # skip skills and plugins

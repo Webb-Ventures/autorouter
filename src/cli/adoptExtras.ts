@@ -85,7 +85,13 @@ export async function planExtras(opts: {
 
   // Skills the router can see, collected up front: a plugin may only be
   // disabled for its skills when the router actually indexes them.
-  const { capabilities } = await collectSkills(opts.skillPaths, opts.cwd, { includePlugins: true, install });
+  // Not the router's own (`autorouter skill add`): no harness loads those, so
+  // there is nothing of Claude Code's to hide.
+  const { capabilities } = await collectSkills(opts.skillPaths, opts.cwd, {
+    includePlugins: true,
+    install,
+    own: false,
+  });
   const indexedSkills = new Map<string, number>();
   for (const cap of capabilities) {
     if (cap.origin === "plugin" && cap.server) indexedSkills.set(cap.server, (indexedSkills.get(cap.server) ?? 0) + 1);

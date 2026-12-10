@@ -6,14 +6,28 @@ import { absPath, claudeInstall, homeDir, inClaudeDir, type ClaudeInstall } from
 import { findByName, mapLimit, readText } from "../../util/fs.ts";
 import { listInstalledPlugins, type InstalledPlugin } from "../../config/adapters/plugins.ts";
 import { gitRoot, isHome, nestedSkillDirs, projectDirs } from "../../workspace/root.ts";
+import { projectSkillsDir, sharedSkillsDir } from "../../workspace/ownSkills.ts";
 
-/** `plugins`: the install's plugin list, when the caller already read it for this build. */
-export type SkillOpts = { includePlugins?: boolean; install?: ClaudeInstall; plugins?: InstalledPlugin[] };
+/**
+ * `plugins`: the install's plugin list, when the caller already read it for this build.
+ * `own: false` leaves out the router's own skills (workspace/ownSkills.ts), for
+ * callers asking what a harness loads: no harness ever loaded those.
+ */
+export type SkillOpts = {
+  includePlugins?: boolean;
+  install?: ClaudeInstall;
+  plugins?: InstalledPlugin[];
+  own?: boolean;
+};
 
 export type SkillRoot = { path: string; plugin: string | null; origin: "user" | "project" | "plugin" };
 
 /**
  * Where skills live, in precedence order.
+ *
+ * The router's own come first, the project's ahead of the shared ones: a skill
+ * added to the router by name is the one meant, whatever else shares the name.
+ * They are read whatever `skillPaths` says, which lists harness folders.
  *
  * A relative skill path (the default ".claude/skills") is project-relative, and
  * resolved the way Claude Code reads project skills: in the working directory
@@ -34,6 +48,11 @@ export async function skillRoots(
   const install = opts.install ?? claudeInstall();
   skillPaths = skillPaths.map((p) => inClaudeDir(p, install));
   const roots: SkillRoot[] = [];
+  if (opts.own !== false) {
+    const mine = await projectSkillsDir(cwd);
+    if (mine) roots.push({ path: mine, plugin: null, origin: "project" });
+    roots.push({ path: sharedSkillsDir(), plugin: null, origin: "user" });
+  }
   const projectRel = skillPaths.filter((p) => !isAbsolute(p) && !p.startsWith("~"));
   for (const p of skillPaths) {
     if (projectRel.includes(p)) continue;
