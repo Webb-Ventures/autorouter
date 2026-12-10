@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `autorouter set <name>` changes a registered server and keeps the rest of
+  its entry: `--url`, `--env K=V` / `--unset-env K`, `--header K=V` /
+  `--unset-header K`, `--cwd`, `--ready-timeout`, `-- <command> <args…>` for a
+  new command line, and `--json '{…}'` to merge any field (null removes one).
+  Before, the only way was `add` under the same name, which replaced the entry
+  and dropped whatever was not retyped (the `oauth` block, other env keys). The
+  server is checked afterwards, a local http server whose `start` block changed
+  is restarted, and running sessions reconnect to that one server. The result
+  lists the changed fields by name, not value. `edit` is an alias.
+- `autorouter update <name>…` and `autorouter update --servers` update servers
+  rather than the router: a newer release is fetched where the launcher can be
+  asked for one (`uvx --refresh`, clearing `bunx`'s reused install; `npx`
+  already checks on each launch), a server the router runs is restarted, and
+  the version before and after is reported. A pinned version is left alone and
+  the `set` that moves it is printed. Running sessions drop the process they
+  held for an updated server and ask only those servers again.
+- The `add_server` tool takes `update: true` to change an existing server from
+  inside a session, behind the same `confirm: true` step.
+- `autorouter add` takes `--header K=V` (repeatable) for an http server.
 - Running sessions pick up new servers on their own. A `serve` process looks
   for a changed config, grant or reindex request every few seconds
   (`watchSec`, default 5, `AUTOROUTER_WATCH_SEC`; 0 turns it off), rebuilds,

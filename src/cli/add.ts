@@ -6,6 +6,7 @@ import { connect, enumerateServer } from "../catalog/providers/mcp.ts";
 import { authHint } from "../config/oauth.ts";
 import { Router } from "../router.ts";
 import type { Capability } from "../catalog/types.ts";
+import type { ServerEntry } from "../config/types.ts";
 
 export type AddSpec = {
   name?: string;
@@ -81,6 +82,9 @@ export function parseAddSpec(spec: AddSpec): { name: string; raw: RawServer } {
     throw new Error(`Nothing to register: pass --url, --command, or -- <command> <args…>`);
   }
   const env = spec.env && Object.keys(spec.env).length ? spec.env : undefined;
+  if (!spec.url && spec.headers && Object.keys(spec.headers).length) {
+    throw new Error("--header is sent to an http server, and a command alone is a stdio one. Use --env for its settings, or add --url.");
+  }
   const launch = spec.command
     ? {
         command: spec.command,
@@ -115,7 +119,7 @@ export function parseAddSpec(spec: AddSpec): { name: string; raw: RawServer } {
 }
 
 /** A `start` block that names no command would be dropped later without a word. */
-function checkStart(raw: RawServer): RawServer {
+export function checkStart(raw: RawServer): RawServer {
   if (raw?.start === undefined) return raw;
   if (!raw.url) throw new Error(`"start" belongs on an http entry: it needs a "url" for the router to connect to.`);
   if (typeof raw.start?.command !== "string" || !raw.start.command) {
@@ -167,6 +171,24 @@ export async function runAdd(
     overwrite: true,
   });
 
+  return await checkAndIndex({ name, entry, target, path, cwd, opts, verb: "add" });
+}
+
+/**
+ * Starts or reaches a server whose entry was just saved, lists what it offers
+ * and rebuilds the catalog around it. Shared by `add` and `set`: either way the
+ * entry on disk is new, and whether it answers is the first thing to find out.
+ */
+export async function checkAndIndex(job: {
+  name: string;
+  entry: ServerEntry;
+  target: string;
+  path: string;
+  cwd: string;
+  opts: AddOptions;
+  verb: "add" | "set";
+}): Promise<AddResult> {
+  const { name, entry, target, path, cwd, opts, verb } = job;
   // Everything from here on waits on the server. `npx -y some-big-package` can
   // spend minutes downloading on its first run, and saying nothing meanwhile
   // reads as a hang right after the config file visibly changed.
@@ -197,7 +219,10 @@ export async function runAdd(
       name,
       target,
       path,
-      message: `Registered ${name} in ${path}, but it did not answer: ${failure}`,
+      message:
+        verb === "add"
+          ? `Registered ${name} in ${path}, but it did not answer: ${failure}`
+          : `Saved the change to ${name} in ${path}, but it did not answer: ${failure}`,
     };
   }
 
@@ -217,7 +242,10 @@ export async function runAdd(
     target,
     path,
     capabilities,
-    message: `Added ${name} → ${target}\n  ${capabilities} capabilities, registered in ${path}`,
+    message:
+      verb === "add"
+        ? `Added ${name} → ${target}\n  ${capabilities} capabilities, registered in ${path}`
+        : `Updated ${name} → ${target}\n  ${capabilities} capabilities, saved in ${path}`,
   };
 }
 
