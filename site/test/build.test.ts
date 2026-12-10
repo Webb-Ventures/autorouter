@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
+import { BLOG, POSTS } from "../lib/blog.ts";
 import { SITE } from "../lib/site.ts";
 import type { Env } from "../worker/config.ts";
 import worker from "../worker/worker.ts";
@@ -14,20 +15,34 @@ const built = existsSync(new URL("index.html", out));
 const read = (path: string) => readFile(new URL(path, out), "utf8");
 const TYPES: Record<string, string> = { html: "text/html;charset=utf-8", js: "text/javascript;charset=utf-8", css: "text/css;charset=utf-8" };
 
+const ENTITIES: Record<string, string> = { "&amp;": "&", "&#x27;": "'", "&quot;": '"', "&lt;": "<", "&gt;": ">" };
+const decode = (html: string) => html.replace(/&(?:amp|#x27|quot|lt|gt);/g, (entity) => ENTITIES[entity]!);
 const text = (html: string) =>
-  html
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-const meta = (html: string, key: string) =>
-  html.match(new RegExp(`<meta[^>]*(?:name|property)="${key}"[^>]*content="([^"]*)"`))?.[1];
+  decode(
+    html
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+const meta = (html: string, key: string) => {
+  const content = html.match(new RegExp(`<meta[^>]*(?:name|property)="${key}"[^>]*content="([^"]*)"`))?.[1];
+  return content === undefined ? undefined : decode(content);
+};
+const jsonLd = (html: string) =>
+  JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!)["@graph"] as Array<Record<string, unknown>>;
+
+/** Every page of the build, as the file `next build` writes for it. */
+const POST_PAGES = POSTS.map((post) => `blog/${post.slug}.html`);
+const PAGES = ["index.html", "404.html", "blog.html", ...POST_PAGES];
 
 /** The Worker in front of the built files, as wrangler runs it. */
 const assets: Env = {
   ASSETS: {
     async fetch(request) {
       const { pathname } = new URL(request.url);
-      const file = new URL(pathname === "/" ? "index.html" : pathname.slice(1), out);
+      // As wrangler serves them (html_handling): /blog is blog.html.
+      const named = new URL(pathname === "/" ? "index.html" : pathname.slice(1), out);
+      const file = pathname === "/" || /\.\w+$/.test(pathname) ? named : new URL(`${pathname.slice(1)}.html`, out);
       if (!existsSync(file)) return new Response(await read("404.html"), { status: 404, headers: { "Content-Type": "text/html" } });
       const type = TYPES[file.pathname.split(".").pop()!] ?? "application/octet-stream";
       return new Response(await readFile(file), { headers: { "Content-Type": type } });
@@ -59,8 +74,7 @@ describe.skipIf(!built)("the built site", () => {
 
   test("the structured data parses and names the software", async () => {
     const html = await read("index.html");
-    const block = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]!;
-    const graph = JSON.parse(block)["@graph"] as Array<Record<string, unknown>>;
+    const graph = jsonLd(html);
     expect(graph.map((node) => node["@type"])).toEqual(["Organization", "WebSite", "SoftwareApplication", "FAQPage"]);
     expect(graph[2]!.name).toBe(SITE.name);
     // Every question on the page is in the data, and no answer carries markup.
@@ -105,11 +119,87 @@ describe.skipIf(!built)("the built site", () => {
     }
   });
 
+  test("every page names the icon in both forms, and both are in the build", async () => {
+    for (const page of PAGES) {
+      const html = await read(page);
+      expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="32x32"/>');
+      expect(html).toContain('<link rel="icon" href="/icon.svg" type="image/svg+xml"/>');
+    }
+    // An .ico starts 00 00 01 00; test/favicon.test.ts checks what is drawn in it.
+    expect([...new Uint8Array(await readFile(new URL("favicon.ico", out))).slice(0, 4)]).toEqual([0, 0, 1, 0]);
+    expect(await read("icon.svg")).toMatch(/^<svg /);
+  });
+
+  test("the blog lists every post, newest first, and offers its feed", async () => {
+    const html = await read("blog.html");
+    expect(POSTS.length).toBeGreaterThan(0);
+    expect(text(html.match(/<title>([\s\S]*?)<\/title>/)![1]!)).toBe(`${BLOG.title} | ${SITE.name}`);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
+    expect(meta(html, "description")).toBe(BLOG.description);
+    expect(html).toContain(`<link rel="canonical" href="${SITE.url}/blog"/>`);
+    expect(meta(html, "og:image")).toBe(`${SITE.url}/og.png`);
+    expect(html).toMatch(/<link rel="alternate" type="application\/rss\+xml"[^>]*href="[^"]*\/blog\/rss\.xml"/);
+    const listed = [...html.matchAll(/<h2[^>]*><a href="\/blog\/([^"]+)"/g)].map(([, slug]) => slug);
+    expect(listed).toEqual(POSTS.map((post) => post.slug));
+    expect(jsonLd(html).map((node) => node["@type"])).toEqual(["Blog", "BreadcrumbList"]);
+    // The home page's masthead and footer both lead here.
+    expect((await read("index.html")).match(/href="\/blog"/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("each post is one article with its own title, description, address and data", async () => {
+    for (const post of POSTS) {
+      const html = await read(`blog/${post.slug}.html`);
+      const url = `${SITE.url}/blog/${post.slug}`;
+      const headings = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)];
+      expect(headings).toHaveLength(1);
+      expect(text(headings[0]![1]!)).toBe(post.title);
+      expect(text(html.match(/<title>([\s\S]*?)<\/title>/)![1]!)).toBe(`${post.title} | ${SITE.name}`);
+      expect(meta(html, "description")).toBe(post.description);
+      expect(html).toContain(`<link rel="canonical" href="${url}"/>`);
+      expect(meta(html, "og:type")).toBe("article");
+      expect(meta(html, "og:url")).toBe(url);
+      expect(meta(html, "og:image")).toBe(`${SITE.url}/og.png`);
+      expect(meta(html, "article:published_time")).toContain(post.date);
+      const [posting, crumbs] = jsonLd(html);
+      expect(posting).toMatchObject({ "@type": "BlogPosting", headline: post.title, datePublished: post.date, dateModified: post.updated });
+      expect(crumbs!["@type"]).toBe("BreadcrumbList");
+      // A post has something to read, sections to scan, and a way back and on.
+      const prose = html.match(/<div class="prose">([\s\S]*?)<\/div>/)![1]!;
+      expect(text(prose).split(" ").length).toBeGreaterThan(300);
+      expect(prose).toMatch(/<h2/);
+      expect(html).toContain('href="/blog"');
+      expect(html).toContain('href="/#get-started"');
+    }
+  });
+
+  test("the sitemap and the feed carry the blog and every post", async () => {
+    const [sitemap, feed] = [await read("sitemap.xml"), await read("blog/rss.xml")];
+    expect(sitemap).toContain(`<loc>${SITE.url}/blog</loc>`);
+    expect(feed).toContain(`<link>${SITE.url}/blog</link>`);
+    for (const post of POSTS) {
+      expect(sitemap).toContain(`<loc>${SITE.url}/blog/${post.slug}</loc>`);
+      expect(feed).toContain(`<link>${SITE.url}/blog/${post.slug}</link>`);
+      expect(feed).toContain(`<guid isPermaLink="true">${SITE.url}/blog/${post.slug}</guid>`);
+    }
+    expect(feed.match(/<item>/g)).toHaveLength(POSTS.length);
+    expect((await read("llms.txt")).match(new RegExp(`${SITE.url}/blog/`, "g"))).toHaveLength(POSTS.length);
+  });
+
+  test("Antigravity is among the clients the page names", async () => {
+    const html = await read("index.html");
+    expect(SITE.description).toContain("Antigravity");
+    // A tab in the quick start, a mark among the clients, and the answer to "which clients".
+    expect(html).toContain("Antigravity</span></label>");
+    expect(html).toContain("Antigravity</li>");
+    expect(text(html)).toContain("Claude Code, Codex, Cursor, VS Code and Antigravity");
+    expect(await read("llms.txt")).toContain("`antigravity`");
+  });
+
   test("the 404 page is kept out of search results", async () => {
     expect(meta(await read("404.html"), "robots")).toContain("noindex");
   });
 
-  for (const page of ["index.html", "404.html"]) {
+  for (const page of PAGES) {
     test(`${page} loads nothing the Content-Security-Policy would block`, async () => {
       const html = await read(page);
       // No inline style (style-src 'self'), and every file comes from this origin.
@@ -124,7 +214,7 @@ describe.skipIf(!built)("the built site", () => {
       for (const path of local) expect(existsSync(new URL(path.slice(1), out))).toBe(true);
 
       // Every inline script the browser would run is named in the policy the Worker sends.
-      const path = page === "index.html" ? "/" : "/nothing-here";
+      const path = page === "index.html" ? "/" : page === "404.html" ? "/nothing-here" : `/${page.replace(/\.html$/, "")}`;
       const policy = (await worker.fetch(new Request(`${SITE.url}${path}`), assets)).headers.get("Content-Security-Policy")!;
       const scripts = [...html.matchAll(/<script(?![^>]*\ssrc=)([^>]*)>([\s\S]*?)<\/script>/g)].filter(
         ([, attributes]) => !attributes!.includes("application/ld+json"),

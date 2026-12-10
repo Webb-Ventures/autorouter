@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
 import { PageMotion } from "@/components/PageMotion";
-import { SITE } from "@/lib/site";
+import { OG_IMAGE, SITE } from "@/lib/site";
 import "./globals.css";
 
 // Both faces are variable fonts under the SIL Open Font Licence (public/fonts/*.LICENSE.txt).
@@ -52,7 +52,7 @@ export const metadata: Metadata = {
     title: SITE.title,
     description: SITE.description,
     url: "/",
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: `${SITE.name}: ${SITE.headline}` }],
+    images: [OG_IMAGE],
   },
   twitter: {
     card: "summary_large_image",

@@ -17,7 +17,8 @@ export function Mark() {
   );
 }
 
-export function Masthead() {
+/** `current` names the page being read, when it is one the nav links to. */
+export function Masthead({ current }: { current?: "/blog" }) {
   return (
     <header className="masthead">
       <a className="wordmark" href="/" aria-label="autorouter home">
@@ -26,7 +27,7 @@ export function Masthead() {
       </a>
       <nav aria-label="Sections">
         {NAV.map((item) => (
-          <a key={item.href} href={item.href}>
+          <a key={item.href} href={item.href} aria-current={item.href === current ? "page" : undefined}>
             {item.label}
           </a>
         ))}
@@ -36,7 +37,7 @@ export function Masthead() {
           <Logo path={logos.github} />
           GitHub
         </a>
-        <a className="btn btn-primary btn-small" href="#get-started">
+        <a className="btn btn-primary btn-small" href="/#get-started">
           Get started
         </a>
       </div>

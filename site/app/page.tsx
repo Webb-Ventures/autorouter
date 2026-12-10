@@ -4,6 +4,7 @@ import { Flow } from "@/components/Flow";
 import { Footer } from "@/components/Footer";
 import { Glyph } from "@/components/Glyph";
 import { InstallCommand } from "@/components/InstallCommand";
+import { JsonLd } from "@/components/JsonLd";
 import { Logo } from "@/components/Logo";
 import { Masthead } from "@/components/Masthead";
 import { Meter } from "@/components/Meter";
@@ -129,11 +130,7 @@ const HITS = [
 export default function Home() {
   return (
     <>
-      <script
-        type="application/ld+json"
-        // "<" is escaped so no string in the data can close the script element.
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }}
-      />
+      <JsonLd data={structuredData} />
       <a className="skip" href="#main">
         Skip to content
       </a>
@@ -569,7 +566,7 @@ export default function Home() {
         </section>
       </main>
 
-      <Footer />
+      <Footer notes />
     </>
   );
 }

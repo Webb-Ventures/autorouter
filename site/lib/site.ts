@@ -16,3 +16,6 @@ export const SITE = {
   publisher: { name: "Webb Ventures", url: "https://github.com/Webb-Ventures" },
   colors: { paper: "#17121f", stage: "#1f1730", ink: "#efe9f7", violet: "#9a7bff", peach: "#ffb48a", rule: "#3a2f4c", muted: "#a79bb8" },
 } as const;
+
+/** The social image, for a page that sets its own Open Graph data (which replaces the layout's). */
+export const OG_IMAGE = { url: "/og.png", width: 1200, height: 630, alt: `${SITE.name}: ${SITE.headline}` };

@@ -5,11 +5,13 @@
 import * as logos from "./logos";
 import { TOKENS, formatTokens } from "./meter";
 
+// Sections of the home page are written from the root, so the same links work from the blog.
 export const NAV = [
-  { href: "#features", label: "Features" },
-  { href: "#how", label: "How it works" },
-  { href: "#pricing", label: "Pricing" },
-  { href: "#faq", label: "FAQ" },
+  { href: "/#features", label: "Features" },
+  { href: "/#how", label: "How it works" },
+  { href: "/#pricing", label: "Pricing" },
+  { href: "/#faq", label: "FAQ" },
+  { href: "/blog", label: "Blog" },
 ] as const;
 
 export const CLIENTS = [
@@ -17,9 +19,9 @@ export const CLIENTS = [
   { id: "codex", label: "Codex", logo: logos.openai },
   { id: "cursor", label: "Cursor", logo: logos.cursor },
   { id: "vscode", label: "VS Code", logo: logos.vscode },
+  { id: "antigravity", label: "Antigravity", logo: logos.google },
 ] as const;
 
-  { id: "antigravity", label: "Antigravity", logo: logos.google },
 export const FAQ = [
   {
     q: "What is autorouter?",

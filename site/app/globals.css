@@ -1803,6 +1803,281 @@ h3 {
   font-size: 0.875rem;
 }
 
+/* Donations: one quiet line under the plans, since the plans are what it pays for. */
+
+.support {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  margin-top: clamp(0.75rem, 1.5vw, 1.25rem);
+  padding: 1.25rem clamp(1.5rem, 3vw, 2.25rem);
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.support p {
+  max-width: 40rem;
+  margin: 0;
+  color: var(--muted);
+}
+
+/* The blog: a list of posts, and a post. One column of text, set to be read. */
+
+.blog {
+  padding: clamp(3rem, 7vw, 5.5rem) var(--edge) clamp(4rem, 8vw, 6.5rem);
+}
+
+.blog h1 {
+  max-width: 20ch;
+  margin-bottom: 1.25rem;
+  font-size: clamp(2.5rem, 5vw, 4rem);
+  line-height: 1;
+}
+
+.blog .lede {
+  max-width: 40rem;
+  margin: 0;
+  color: var(--muted);
+}
+
+.posts {
+  max-width: 60rem;
+  margin: clamp(2.5rem, 5vw, 4rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The date in its own column, so the titles line up down the page. */
+.posts article {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 0.35rem 2rem;
+  padding: clamp(1.5rem, 3vw, 2.25rem) 0;
+  border-top: 1px solid var(--rule);
+}
+
+.posts time,
+.post-meta {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+.posts time {
+  padding-top: 0.3rem;
+}
+
+.posts h2 {
+  position: relative;
+  max-width: none;
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+  line-height: 1.08;
+}
+
+.posts h2 a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+/* A post's square is hollow, like a tool that is out of the prompt, until it is picked. */
+.posts h2::before {
+  content: "";
+  position: absolute;
+  left: -1.25rem;
+  top: 0.42em;
+  width: 7px;
+  height: 7px;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  transition:
+    background-color 200ms var(--ease-quick),
+    box-shadow 200ms var(--ease-quick);
+}
+
+.posts article:hover h2::before,
+.posts article:focus-within h2::before {
+  background: var(--peach);
+  box-shadow: none;
+}
+
+.posts h2 a:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.14em;
+}
+
+.posts p {
+  grid-column: 2;
+  max-width: 40rem;
+  margin: 0.4rem 0 0;
+  color: var(--muted);
+}
+
+.post {
+  max-width: 44rem;
+}
+
+.post-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0 0 1.5rem;
+}
+
+.post-meta a {
+  color: var(--ink);
+}
+
+.post h1 {
+  max-width: none;
+  font-size: clamp(2.25rem, 4.6vw, 3.5rem);
+  line-height: 1.02;
+}
+
+.post header {
+  padding-bottom: clamp(2rem, 4vw, 3rem);
+  border-bottom: 1px solid var(--rule);
+}
+
+/* What Markdown makes: headings, paragraphs, lists, code and tables, and nothing else. */
+.prose {
+  padding-top: clamp(1.75rem, 3.5vw, 2.5rem);
+  font-size: 1.125rem;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+
+.prose h2 {
+  max-width: none;
+  margin: 2.75rem 0 0.9rem;
+  font-size: clamp(1.5rem, 2.6vw, 1.875rem);
+  line-height: 1.1;
+}
+
+.prose h3 {
+  margin: 2rem 0 0.6rem;
+}
+
+.prose p,
+.prose ul,
+.prose ol,
+.prose pre,
+.prose table {
+  margin: 0 0 1.25rem;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.4rem;
+}
+
+.prose ul {
+  list-style: square;
+}
+
+.prose li + li {
+  margin-top: 0.45rem;
+}
+
+.prose li::marker {
+  color: var(--peach);
+}
+
+.prose pre {
+  margin-block: 1.5rem;
+}
+
+/* A wide table scrolls inside the column instead of pushing the page sideways. */
+.prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.prose th,
+.prose td {
+  padding: 0.65rem 1.25rem 0.65rem 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* The first column names the row, so it stays on one line; the others may wrap. */
+.prose td:first-child,
+.prose td:first-child code {
+  white-space: nowrap;
+}
+
+.prose td:not(:first-child) code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.post-next {
+  max-width: 44rem;
+  margin-top: clamp(2.5rem, 5vw, 4rem);
+  padding: clamp(1.5rem, 3vw, 2.25rem);
+  border-radius: var(--radius);
+  background: var(--stage);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.post-next h2 {
+  max-width: none;
+  font-size: clamp(1.5rem, 2.6vw, 1.875rem);
+}
+
+.post-next p {
+  margin: 0.75rem 0 1.5rem;
+  color: var(--muted);
+}
+
+.post-next .install {
+  margin-bottom: 1rem;
+}
+
+.post-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 2rem;
+  max-width: 44rem;
+  margin-top: clamp(2rem, 4vw, 3rem);
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--rule);
+}
+
+.post-nav a {
+  color: var(--ink);
+  font-weight: 700;
+  line-height: 1.3;
+  text-decoration: none;
+}
+
+.post-nav a:hover {
+  text-decoration: underline;
+}
+
+.post-nav span {
+  display: block;
+  margin-bottom: 0.3rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.post-nav .newer {
+  grid-column: 2;
+  text-align: right;
+}
+
 /* The 404 page */
 
 .lost {
@@ -2616,6 +2891,23 @@ h3 {
   .trio,
   .plans {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .support {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .posts article {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .posts p {
+    grid-column: 1;
+  }
+
+  .posts h2::before {
+    display: none;
   }
 
   .bento .third {

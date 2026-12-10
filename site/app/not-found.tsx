@@ -8,7 +8,7 @@ export default function NotFound() {
     <main className="lost">
       <h1>No page at this address.</h1>
       <p className="lede">
-        The site is a single page. <a href="/">Go to autorouter.dev</a>, or read the{" "}
+        <a href="/">Go to autorouter.dev</a>, read the <a href="/blog">blog</a>, or open the{" "}
         <a href={`${SITE.repo}#readme`}>docs on GitHub</a>.
       </p>
     </main>

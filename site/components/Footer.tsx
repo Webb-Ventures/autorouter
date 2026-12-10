@@ -4,11 +4,12 @@ import { Mark } from "./Masthead";
 import { Rich } from "./Rich";
 
 const COLUMNS = [
-  { title: "Product", links: [...NAV, { href: "#get-started", label: "Get started" }] },
+  { title: "Product", links: [...NAV.filter((item) => item.href.startsWith("/#")), { href: "/#get-started", label: "Get started" }] },
   {
     title: "Resources",
     links: [
       { href: `${SITE.repo}#readme`, label: "Documentation" },
+      { href: "/blog", label: "Blog" },
       { href: `${SITE.repo}/blob/main/CHANGELOG.md`, label: "Changelog" },
       { href: SITE.npm, label: "npm package" },
     ],
@@ -24,7 +25,8 @@ const COLUMNS = [
   },
 ];
 
-export function Footer() {
+/** `notes`: the home page's caveats, which only it cites. */
+export function Footer({ notes = false }: { notes?: boolean }) {
   return (
     <footer className="footer">
       <div className="footer-top">
@@ -49,19 +51,21 @@ export function Footer() {
         ))}
       </div>
       {/* The caveats the page's superscripts point at. Each links back to where it is cited. */}
-      <section className="footnotes" aria-labelledby="notes-title">
-        <h2 id="notes-title">Notes</h2>
-        <ol>
-          {NOTES.map((note, i) => (
-            <li key={i} id={`note-${i + 1}`}>
-              <Rich text={note} />{" "}
-              <a href={`#note-ref-${i + 1}`} aria-label={`Back to where note ${i + 1} is cited`}>
-                Back to text
-              </a>
-            </li>
-          ))}
-        </ol>
-      </section>
+      {notes && (
+        <section className="footnotes" aria-labelledby="notes-title">
+          <h2 id="notes-title">Notes</h2>
+          <ol>
+            {NOTES.map((note, i) => (
+              <li key={i} id={`note-${i + 1}`}>
+                <Rich text={note} />{" "}
+                <a href={`#note-ref-${i + 1}`} aria-label={`Back to where note ${i + 1} is cited`}>
+                  Back to text
+                </a>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       <p className="footer-legal">
         © {new Date().getFullYear()} {SITE.publisher.name}. Released under the MIT licence. Other product names and
         logos belong to their owners.

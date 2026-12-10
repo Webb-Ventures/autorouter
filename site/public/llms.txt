@@ -12,3 +12,10 @@ Install: `npm install -g autorouter-mcp`, then `autorouter init --target claude`
 - [Source code](https://github.com/Webb-Ventures/autorouter): MIT licensed
 - [npm package](https://www.npmjs.com/package/autorouter-mcp)
 - [Changelog](https://github.com/Webb-Ventures/autorouter/blob/main/CHANGELOG.md)
+
+## Blog
+
+- [Why MCP servers use so much of your context window](https://autorouter.dev/blog/mcp-tool-definitions-context-cost): what tool definitions cost, and how to measure it
+- [How autorouter finds the right tool: BM25, then a reranker](https://autorouter.dev/blog/how-autorouter-finds-the-right-tool): the search behind `find_capabilities`
+- [Set up autorouter with Claude Code in three commands](https://autorouter.dev/blog/set-up-autorouter-claude-code): install, register, adopt, and how to undo it
+- [Using autorouter with Google Antigravity](https://autorouter.dev/blog/autorouter-with-google-antigravity): what moves behind the router, and Antigravity's own limits
