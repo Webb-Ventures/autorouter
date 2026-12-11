@@ -50,7 +50,7 @@ A tool registered in the middle of a turn may not be callable until the next tur
 
 `init` registers the router in `~/.codex/config.toml` and adds its guidance to `~/.codex/AGENTS.md`.
 
-Codex does not act on `tools/list_changed`, so tools run through `call_capability`, and a server added while a session is open shows up on the session's next search rather than at once. Codex has no skill or plugin settings for `adopt` to change, so adopting servers is the whole job.
+Codex does not act on `tools/list_changed`, so tools run through `call_capability`, and a server added while a session is open shows up on the session's next search rather than at once. Its skills are indexed, so every client can search them: `~/.codex/skills` and `~/.agents/skills`, and a repo's `.codex/skills` and `.agents/skills`. `adopt` changes no skill or plugin setting in Codex, so adopting servers is the whole job.
 
 When the router ranks results with the Codex CLI, it passes a model name only if you set one: Codex rejects names an account's plan does not carry, so the account's default is used otherwise.
 

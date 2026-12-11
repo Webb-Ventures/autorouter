@@ -121,18 +121,27 @@ export async function collectSkills(
 }
 
 /**
- * True for a skill that belongs to Antigravity: one under `~/.gemini/` or in a
- * workspace's `.agents/skills`.
+ * True for a skill that belongs to another harness than Claude Code: one under
+ * `~/.gemini/` (Antigravity), `~/.codex/` (Codex) or `~/.agents/`, or in a
+ * workspace's `.agents/skills` or `.codex/skills`.
  *
  * The router indexes these so every host can search them, but Claude Code never
  * loaded them, so there is nothing of Claude Code's to hide: writing a
  * skillOverrides entry for one would only add a line to its settings, and
  * `doctor` would report a skill as "still loaded" by a harness that cannot see it.
+ *
+ * A skill that is also in a Claude folder (installers link one copy into
+ * several) is found there first and is Claude Code's: the path tested is the
+ * one it was found at, not where a link leads.
  */
-export function isAntigravitySkill(cap: Capability): boolean {
+export function isOtherHarnessSkill(cap: Capability): boolean {
   const file = cap.bodyPath;
   if (!file) return false;
-  return file.startsWith(`${join(homeDir(), ".gemini")}/`) || /\/\.agents?\/skills\//.test(file);
+  const home = homeDir();
+  return (
+    [".gemini", ".codex", ".agents"].some((dir) => file.startsWith(`${join(home, dir)}/`)) ||
+    /\/\.(agents?|codex)\/skills\//.test(file)
+  );
 }
 
 /** Directory walks or file reads in flight at once; see mapLimit. */

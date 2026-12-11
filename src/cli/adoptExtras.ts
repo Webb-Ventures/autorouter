@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { exists, readText, writeText } from "../util/fs.ts";
 import { claudeInstall, claudeSettingsPath, stripJsonComments, type ClaudeInstall } from "../util/paths.ts";
 import { listInstalledPlugins } from "../config/adapters/plugins.ts";
-import { collectSkills, isAntigravitySkill } from "../catalog/providers/skills.ts";
+import { collectSkills, isOtherHarnessSkill } from "../catalog/providers/skills.ts";
 import { readPluginContents, describeUnroutable } from "../config/adapters/pluginContents.ts";
 
 /**
@@ -182,7 +182,7 @@ export async function planExtras(opts: {
   // skill in every repo. Project skills are hidden per repo instead
   // (workspace/project.ts).
   for (const cap of capabilities) {
-    if (cap.origin === "project" || isAntigravitySkill(cap)) continue;
+    if (cap.origin === "project" || isOtherHarnessSkill(cap)) continue;
     if (cap.server && (disabledPluginNames.has(cap.server) || untouched.has(cap.server))) continue;
     if (keepSkills.has(cap.name)) continue;
     const current = settings.skillOverrides?.[cap.name];

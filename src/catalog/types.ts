@@ -57,8 +57,11 @@ export type Catalog = {
  *    the catalog and then cached as current.
  * 6: skills gained `origin`, and unapproved `.mcp.json` servers used to be
  *    indexed (and launched) from any repo the router started in.
+ * 7: the skill folders grew: the router's own (`~/.autorouter`), `~/.agents`,
+ *    `~/.codex` and a repo's `.codex/skills`. A catalog cached before that does
+ *    not watch them, so a skill added to one stayed unseen until the TTL ran out.
  */
-export const CATALOG_VERSION = 6;
+export const CATALOG_VERSION = 7;
 
 /** ~4 chars/token is close enough for a budget estimate. */
 export function estimateTokens(...parts: Array<string | unknown>): number {

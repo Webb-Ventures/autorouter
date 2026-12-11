@@ -71,9 +71,9 @@ lines with the reason.
 
 Use `--servers-only` to keep the old behaviour, `--skill-mode off` to remove the
 slash command as well, and `--keep-skill` / `--keep-plugin` to exempt individual
-ones. Codex, Cursor and VS Code have no skill or plugin concept, and Antigravity
-has no setting that hides a skill while keeping it usable, so there is nothing
-extra to do there.
+ones. Cursor and VS Code have no skill or plugin concept, and Antigravity has no
+setting that hides a skill while keeping it usable, so there is nothing extra to
+do there. Codex's skills are indexed and left as Codex loads them.
 
 Run `autorouter doctor` to see the difference:
 
@@ -257,7 +257,7 @@ when one of its capabilities is first called.
 | kind                         | source                                                          |
 | ---------------------------- | --------------------------------------------------------------- |
 | `tool`, `prompt`, `resource` | every configured MCP server (following `nextCursor` pagination) |
-| `skill`                      | `**/SKILL.md` under your skill paths, plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) |
+| `skill`                      | `**/SKILL.md` under your skill paths (below), plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) |
 | `command`, `agent`           | plugin `commands/*.md` and `agents/*.md`                        |
 
 Plugin commands and agents are also republished as [slash commands](#slash-commands);
@@ -273,6 +273,17 @@ writing it to any config. Servers a harness has switched off (`disabled: true`,
 or Codex's `enabled = false`) are skipped, and a command that would just open a
 desktop app — rather than start an MCP server — is never launched.
 
+Skill paths, by default: Claude Code's `~/.claude/skills` and `.claude/skills`,
+Codex's `~/.codex/skills` and `.codex/skills`, the `~/.agents/skills` and
+`.agents/skills` several agents share, Antigravity's `~/.gemini/config/skills`,
+and `~/.config/skills`. A `~/…` folder holds user skills, found from every
+project; a relative one belongs to the repo it is in. Every client can search
+all of them, whichever one they were installed for. Only Claude Code's are
+hidden from their own harness by `adopt`: the others were never in Claude
+Code's prompt. Folders whose name starts with a dot are skipped, which leaves
+out the skills Codex ships in `~/.codex/skills/.system`. Set `skillPaths` to
+change the list; that replaces the defaults.
+
 ## Repo skills and servers
 
 Open Claude Code in a repo, or anywhere inside one, and the router picks up that
@@ -286,7 +297,8 @@ show up in another project — and Claude Code stops pre-loading them.
   to the git root, the way Claude Code reads them, plus every nested
   `<subdir>/.claude/skills` below the root. Claude Code only loads those once it
   touches a file in that subdirectory; the router can search a monorepo's
-  per-app skills from the top.
+  per-app skills from the top. A repo's `.agents/skills` and `.codex/skills`
+  are read the same way, from the working directory up to the git root.
 - **How they leave context.** Only through the repo's own, private
   `.claude/settings.local.json`: `disabledMcpjsonServers` for the routed
   servers, `skillOverrides: "name-only"` for the skills (so Claude can still
@@ -515,7 +527,10 @@ passes `reindex: true` to `find_capabilities` and gets the same thing.
     // a local http server the router starts once and every session shares
     "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
   },
-  "skillPaths": ["~/.claude/skills", ".claude/skills", "~/.gemini/config/skills", ".agents/skills"],
+  "skillPaths": [
+    "~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills",
+    "~/.agents/skills", ".agents/skills", "~/.codex/skills", ".codex/skills"
+  ],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
