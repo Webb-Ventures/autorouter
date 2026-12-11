@@ -190,6 +190,8 @@ describe("the router's own skills", () => {
 });
 
 describe("autorouter skill", () => {
+  // Each call starts the CLI from source, through tsx. A dozen of those is past
+  // the default five seconds on a slow runner.
   const cli = (cwd: string, ...args: string[]) => {
     const { command, args: argv } = node(CLI, "skill", ...args);
     const out = spawnSync(command, argv, { cwd, encoding: "utf8", env: process.env });
@@ -223,7 +225,7 @@ describe("autorouter skill", () => {
     expect(cli(repo, "remove", "deploy", "--project").stdout).toContain("Removed skill:deploy");
     expect(cli(repo, "remove", "notes").code).toBe(0);
     expect(JSON.parse(cli(repo, "list", "--json").stdout)).toEqual([]);
-  });
+  }, 30_000);
 
   test("a path that is no skill fails without writing anything", async () => {
     await mkdir(join(base, "empty"), { recursive: true });
@@ -231,5 +233,5 @@ describe("autorouter skill", () => {
     expect(out.code).toBe(1);
     expect(out.stderr).toContain("holds no SKILL.md");
     expect(await exists(sharedSkillsDir())).toBe(false);
-  });
+  }, 30_000);
 });
