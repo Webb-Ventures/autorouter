@@ -25,6 +25,7 @@ import { which } from "./util/proc.ts";
 import { ensureManaged, isManaged, managedLogPath, stopManaged, type ManagedEntry } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
+import { cmdSkill } from "./cli/skill.ts";
 
 const VERSION = "0.1.0";
 
@@ -79,6 +80,21 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter stop <name>               Stop a server the router started; the
                                        next use starts it again
   autorouter remove <name>             Unregister one
+  autorouter skill add <path...>       Give the router a skill of its own: a
+                                       folder holding a SKILL.md, a folder of
+                                       those, or one Markdown file. Every
+                                       project and harness can search it, and it
+                                       is kept in ~/.autorouter, so no repo and
+                                       no harness config changes. --project
+                                       keeps it to this project; --link points
+                                       at the original rather than copying it;
+                                       --force replaces one of the same name
+  autorouter skill list                The router's own skills: shared, and
+                                       this project's
+  autorouter skill remove <name...>    Take one out (--project for a project's)
+  autorouter skill dir                 Print the folder they are kept in
+                                       (--project for this project's). A skill
+                                       folder put there by hand works the same
   autorouter init --target <harness>   Register with claude|codex|cursor|vscode|
                                        antigravity
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
@@ -122,11 +138,14 @@ Options
   --yes          init/adopt: do not prompt
   --project [D]  adopt/restore/approve: act on repo D (default: current dir)
                  audit: only sessions started in D
+                 skill: the skills of project D only, not the shared ones
+  --link         skill add: link to the original, so edits to it are seen
   --apply        repair: make the changes (default is a dry run)
   --dry-run      adopt: show what would move, change nothing
                  update: print the upgrade command without running it
   --check        update: report the available version, install nothing
   --force        adopt: proceed even if a server is unreachable
+                 skill add: replace a skill of the same name
   --keep S       adopt: leave server S registered in the harness (comma-separated)
   --keep-skill S adopt: leave skill S loaded (comma-separated)
   --keep-plugin P adopt: leave plugin P enabled (comma-separated)
@@ -253,6 +272,10 @@ async function main(argv: string[]): Promise<number> {
     case "remove":
     case "rm":
       return await cmdRemove(positionals[0]);
+
+    case "skill":
+    case "skills":
+      return await cmdSkill(positionals, flags);
 
     case "adopt": {
       const root = projectFlag(flags);
@@ -1046,7 +1069,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers", "link"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;

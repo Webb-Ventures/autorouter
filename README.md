@@ -71,9 +71,9 @@ lines with the reason.
 
 Use `--servers-only` to keep the old behaviour, `--skill-mode off` to remove the
 slash command as well, and `--keep-skill` / `--keep-plugin` to exempt individual
-ones. Codex, Cursor and VS Code have no skill or plugin concept, and Antigravity
-has no setting that hides a skill while keeping it usable, so there is nothing
-extra to do there.
+ones. Cursor and VS Code have no skill or plugin concept, and Antigravity has no
+setting that hides a skill while keeping it usable, so there is nothing extra to
+do there. Codex's skills are indexed and left as Codex loads them.
 
 Run `autorouter doctor` to see the difference:
 
@@ -257,7 +257,7 @@ when one of its capabilities is first called.
 | kind                         | source                                                          |
 | ---------------------------- | --------------------------------------------------------------- |
 | `tool`, `prompt`, `resource` | every configured MCP server (following `nextCursor` pagination) |
-| `skill`                      | `**/SKILL.md` under your skill paths and plugin `skills/` dirs  |
+| `skill`                      | `**/SKILL.md` under your skill paths (below), plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) |
 | `command`, `agent`           | plugin `commands/*.md` and `agents/*.md`                        |
 
 Plugin commands and agents are also republished as [slash commands](#slash-commands);
@@ -273,6 +273,17 @@ writing it to any config. Servers a harness has switched off (`disabled: true`,
 or Codex's `enabled = false`) are skipped, and a command that would just open a
 desktop app — rather than start an MCP server — is never launched.
 
+Skill paths, by default: Claude Code's `~/.claude/skills` and `.claude/skills`,
+Codex's `~/.codex/skills` and `.codex/skills`, the `~/.agents/skills` and
+`.agents/skills` several agents share, Antigravity's `~/.gemini/config/skills`,
+and `~/.config/skills`. A `~/…` folder holds user skills, found from every
+project; a relative one belongs to the repo it is in. Every client can search
+all of them, whichever one they were installed for. Only Claude Code's are
+hidden from their own harness by `adopt`: the others were never in Claude
+Code's prompt. Folders whose name starts with a dot are skipped, which leaves
+out the skills Codex ships in `~/.codex/skills/.system`. Set `skillPaths` to
+change the list; that replaces the defaults.
+
 ## Repo skills and servers
 
 Open Claude Code in a repo, or anywhere inside one, and the router picks up that
@@ -286,7 +297,8 @@ show up in another project — and Claude Code stops pre-loading them.
   to the git root, the way Claude Code reads them, plus every nested
   `<subdir>/.claude/skills` below the root. Claude Code only loads those once it
   touches a file in that subdirectory; the router can search a monorepo's
-  per-app skills from the top.
+  per-app skills from the top. A repo's `.agents/skills` and `.codex/skills`
+  are read the same way, from the working directory up to the git root.
 - **How they leave context.** Only through the repo's own, private
   `.claude/settings.local.json`: `disabledMcpjsonServers` for the routed
   servers, `skillOverrides: "name-only"` for the skills (so Claude can still
@@ -309,6 +321,41 @@ autorouter approve playwright        # let the router launch a .mcp.json stdio s
 ```
 
 Set `"autoAdoptProject": false` to keep this manual.
+
+## Skills of the router's own
+
+A skill does not have to live in a repo or in a harness's folder. The router
+keeps its own, under `~/.autorouter`, and reads them whatever `skillPaths` says:
+
+```sh
+autorouter skill add ~/notes/skills/incident-triage    # every project, every harness
+autorouter skill add ./release-checklist --project     # this project only
+autorouter skill list
+autorouter skill remove release-checklist --project
+```
+
+| scope | kept in | found from |
+| --- | --- | --- |
+| shared | `~/.autorouter/skills/<name>/` | every project |
+| project (`--project [dir]`) | `~/.autorouter/project-skills/<repo>-<hash>/<name>/` | that repo, its subfolders and its git worktrees |
+
+- **Nothing else changes.** No file is written in the repo, so there is nothing
+  to commit or ignore, and no harness setting is touched: these were never in a
+  harness's prompt, so `adopt` has nothing to hide and leaves them alone.
+- **What a path can be.** A folder holding a `SKILL.md` (the whole folder comes
+  along), a folder of such folders, or one Markdown file, which becomes a skill
+  named for the file. The skill's name is the `name` in its frontmatter, else
+  its folder's.
+- **Copy or link.** A skill is copied, so it keeps working if the original
+  moves. `--link` makes a symbolic link instead, for one you keep editing
+  somewhere else.
+- **Same name twice.** The project's skill wins over a shared one, and both
+  over a harness's or a repo's. Adding a name the store already holds is
+  refused; `--force` replaces it.
+- **By hand.** `autorouter skill dir [--project]` prints the folder. A skill
+  folder put there yourself is picked up like any other.
+
+Running sessions find a new skill within a few seconds, with no reindex.
 
 **Upgrading from an earlier version?** Before this, `adopt` emptied a repo's
 committed `.mcp.json` and moved its servers into the router's global config.
@@ -480,7 +527,10 @@ passes `reindex: true` to `find_capabilities` and gets the same thing.
     // a local http server the router starts once and every session shares
     "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } },
   },
-  "skillPaths": ["~/.claude/skills", ".claude/skills", "~/.gemini/config/skills", ".agents/skills"],
+  "skillPaths": [
+    "~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills",
+    "~/.agents/skills", ".agents/skills", "~/.codex/skills", ".codex/skills"
+  ],
   "exclude": ["media.generate_video"], // never surfaced at all
   "alwaysExpose": ["code-search.search"], // stays first-class, never adopted
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
@@ -728,6 +778,13 @@ autorouter set foo --env K=V --unset-env OLD        # or -- <cmd> … for a new 
 autorouter update foo ws                            # newest release of these servers, restarted
 autorouter update --servers                         # every server
 autorouter remove linear
+
+autorouter skill add ~/notes/skills/triage          # a skill for every project, kept in ~/.autorouter
+autorouter skill add ./checklist --project          # for this project only; the repo is not touched
+autorouter skill add ~/notes/skills --link          # every skill in a folder, linked rather than copied
+autorouter skill list                               # shared, and this project's
+autorouter skill remove checklist --project
+autorouter skill dir --project                      # where this project's are kept
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
 autorouter adopt --target claude --servers-only     # skip skills and plugins

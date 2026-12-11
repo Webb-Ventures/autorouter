@@ -17,6 +17,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Skills in `~/.codex/skills`, `~/.agents/skills` and a repo's `.codex/skills`
+  are indexed by default, beside the `.agents/skills` and Claude Code folders
+  already read, so a skill installed for Codex is searchable from every client.
+  `adopt` leaves them out of what it hides in Claude Code, which never loaded
+  them; a skill that is also in a Claude folder is still hidden there. A config
+  that sets `skillPaths` keeps its own list.
+- `autorouter skill add <path>` gives the router a skill of its own, kept in
+  `~/.autorouter/skills` and searchable from every project and harness. With
+  `--project [dir]` it is kept for one project only
+  (`~/.autorouter/project-skills/<repo>-<hash>`), found from that repo, its
+  subfolders and its git worktrees. Either way no file is written in a repo and
+  no harness setting changes. A path may be a skill folder, a folder of them, or
+  a single Markdown file; `--link` links to the original instead of copying it
+  and `--force` replaces a skill of the same name. `skill list`, `skill remove`
+  and `skill dir` go with it. A project's skill wins over a shared one of the
+  same name, and both over a harness's.
 - Antigravity is a supported harness. `autorouter init --target antigravity`
   registers the router in `~/.gemini/config/mcp_config.json` and adds the primer
   to `~/.gemini/GEMINI.md`; `adopt`, `restore`, auto-adopt and `doctor` cover it
