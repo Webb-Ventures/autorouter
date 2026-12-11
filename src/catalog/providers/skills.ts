@@ -6,14 +6,28 @@ import { absPath, claudeInstall, homeDir, inClaudeDir, type ClaudeInstall } from
 import { findByName, mapLimit, readText } from "../../util/fs.ts";
 import { listInstalledPlugins, type InstalledPlugin } from "../../config/adapters/plugins.ts";
 import { gitRoot, isHome, nestedSkillDirs, projectDirs } from "../../workspace/root.ts";
+import { projectSkillsDir, sharedSkillsDir } from "../../workspace/ownSkills.ts";
 
-/** `plugins`: the install's plugin list, when the caller already read it for this build. */
-export type SkillOpts = { includePlugins?: boolean; install?: ClaudeInstall; plugins?: InstalledPlugin[] };
+/**
+ * `plugins`: the install's plugin list, when the caller already read it for this build.
+ * `own: false` leaves out the router's own skills (workspace/ownSkills.ts), for
+ * callers asking what a harness loads: no harness ever loaded those.
+ */
+export type SkillOpts = {
+  includePlugins?: boolean;
+  install?: ClaudeInstall;
+  plugins?: InstalledPlugin[];
+  own?: boolean;
+};
 
 export type SkillRoot = { path: string; plugin: string | null; origin: "user" | "project" | "plugin" };
 
 /**
  * Where skills live, in precedence order.
+ *
+ * The router's own come first, the project's ahead of the shared ones: a skill
+ * added to the router by name is the one meant, whatever else shares the name.
+ * They are read whatever `skillPaths` says, which lists harness folders.
  *
  * A relative skill path (the default ".claude/skills") is project-relative, and
  * resolved the way Claude Code reads project skills: in the working directory
@@ -34,6 +48,11 @@ export async function skillRoots(
   const install = opts.install ?? claudeInstall();
   skillPaths = skillPaths.map((p) => inClaudeDir(p, install));
   const roots: SkillRoot[] = [];
+  if (opts.own !== false) {
+    const mine = await projectSkillsDir(cwd);
+    if (mine) roots.push({ path: mine, plugin: null, origin: "project" });
+    roots.push({ path: sharedSkillsDir(), plugin: null, origin: "user" });
+  }
   const projectRel = skillPaths.filter((p) => !isAbsolute(p) && !p.startsWith("~"));
   for (const p of skillPaths) {
     if (projectRel.includes(p)) continue;
@@ -102,18 +121,27 @@ export async function collectSkills(
 }
 
 /**
- * True for a skill that belongs to Antigravity: one under `~/.gemini/` or in a
- * workspace's `.agents/skills`.
+ * True for a skill that belongs to another harness than Claude Code: one under
+ * `~/.gemini/` (Antigravity), `~/.codex/` (Codex) or `~/.agents/`, or in a
+ * workspace's `.agents/skills` or `.codex/skills`.
  *
  * The router indexes these so every host can search them, but Claude Code never
  * loaded them, so there is nothing of Claude Code's to hide: writing a
  * skillOverrides entry for one would only add a line to its settings, and
  * `doctor` would report a skill as "still loaded" by a harness that cannot see it.
+ *
+ * A skill that is also in a Claude folder (installers link one copy into
+ * several) is found there first and is Claude Code's: the path tested is the
+ * one it was found at, not where a link leads.
  */
-export function isAntigravitySkill(cap: Capability): boolean {
+export function isOtherHarnessSkill(cap: Capability): boolean {
   const file = cap.bodyPath;
   if (!file) return false;
-  return file.startsWith(`${join(homeDir(), ".gemini")}/`) || /\/\.agents?\/skills\//.test(file);
+  const home = homeDir();
+  return (
+    [".gemini", ".codex", ".agents"].some((dir) => file.startsWith(`${join(home, dir)}/`)) ||
+    /\/\.(agents?|codex)\/skills\//.test(file)
+  );
 }
 
 /** Directory walks or file reads in flight at once; see mapLimit. */
