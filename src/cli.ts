@@ -11,6 +11,7 @@ import { runLogin, summarizeScopes } from "./cli/login.ts";
 import { runUpdate } from "./cli/update.ts";
 import { runSet } from "./cli/set.ts";
 import { runRefresh } from "./cli/refresh.ts";
+import { countListed, outcomeLine, runInstall } from "./cli/install.ts";
 import { clearAuth, hasAuth, readAuth } from "./config/oauth.ts";
 import { resolveConfig, type ResolvedConfig } from "./config/resolve.ts";
 import type { ServerEntry } from "./config/types.ts";
@@ -95,8 +96,19 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter skill dir                 Print the folder they are kept in
                                        (--project for this project's). A skill
                                        folder put there by hand works the same
+  autorouter install [server...]       Set up every server the router's config
+                                       already lists (one copied from another
+                                       machine, say): start each once so its
+                                       command downloads what it needs, and
+                                       report what was installed, what needs a
+                                       sign-in and what was skipped and why (a
+                                       command not on this machine, a server
+                                       marked "enabled": false, an unset
+                                       variable). --dry-run to only report
   autorouter init --target <harness>   Register with claude|codex|cursor|vscode|
-                                       antigravity
+                                       antigravity. When the config already
+                                       lists servers, offers to install them
+                                       (--install to do so without asking)
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
                                        and, on Claude Code, its skills and
                                        plugins — behind the router. This is what
@@ -135,7 +147,10 @@ Options
   --limit N      max results
   --json         machine-readable output
   --days N       audit: only transcripts modified in the last N days (default 14)
-  --yes          init/adopt: do not prompt
+  --yes          init/adopt: do not prompt (init then installs nothing unless
+                 --install is given too)
+  --install      init: also run \`autorouter install\` for the servers the
+                 config lists, without asking
   --project [D]  adopt/restore/approve: act on repo D (default: current dir)
                  audit: only sessions started in D
                  skill: the skills of project D only, not the shared ones
@@ -249,6 +264,9 @@ async function main(argv: string[]): Promise<number> {
 
     case "init":
       return await cmdInit(flags);
+
+    case "install":
+      return await cmdInstall(positionals, Boolean(flags["dry-run"]));
 
     case "login":
       return await cmdLogin(positionals[0], flags, rest);
@@ -801,8 +819,52 @@ async function cmdInit(flags: Flags): Promise<number> {
         `\n  autorouter adopt --target ${harness}`,
     );
   }
+  const installed = await offerInstall(flags);
   console.log("\nRestart the harness for the change to take effect.");
-  return 0;
+  return installed;
+}
+
+/**
+ * After `init`: a config that already lists servers (copied from another
+ * machine, or written by a tool that manages several) is the common case on a
+ * new box, and every server in it is still to be fetched. Offered, never
+ * assumed — installing runs every command the config names.
+ */
+async function offerInstall(flags: Flags): Promise<number> {
+  const resolved = await resolveConfig(process.cwd());
+  const listed = resolved.configPath ? countListed(resolved.config) : 0;
+  if (!listed) return 0;
+  let go = Boolean(flags.install);
+  if (!go && !flags.yes && process.stdin.isTTY) {
+    const { createInterface } = await import("node:readline/promises");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = (
+      (await ask(rl, `\n${resolved.configPath} already lists ${listed} server(s). Install them on this machine now? [y/N] `)) ?? ""
+    ).trim().toLowerCase();
+    rl.close();
+    go = answer === "y" || answer === "yes";
+  }
+  if (!go) {
+    console.log(`\n${resolved.configPath} lists ${listed} server(s). To set them all up here: autorouter install`);
+    return 0;
+  }
+  console.log("");
+  return await cmdInstall([], false);
+}
+
+async function cmdInstall(names: string[], dryRun: boolean): Promise<number> {
+  try {
+    const result = await runInstall({ names, dryRun }, process.cwd(), {
+      // stderr, so stdout carries one line per server and the summary.
+      onProgress: (line) => console.error(line),
+      onResult: (outcome) => console.log(outcomeLine(outcome)),
+    });
+    console.log(result.message);
+    return result.ok ? 0 : 1;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
 }
 
 function plansCount(plans: { moved: string[] }[]): number {
@@ -1069,7 +1131,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers", "link"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers", "link", "install"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;
