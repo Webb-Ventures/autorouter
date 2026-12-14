@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
 import { dedupeServers } from "../src/config/resolve.ts";
 import { regularAppFor } from "../src/util/macApp.ts";
-import { connect } from "../src/catalog/providers/mcp.ts";
+import { connect, runsFetchedPackage, startupTimeoutMs } from "../src/catalog/providers/mcp.ts";
 import { loadCmux } from "../src/config/adapters/cmux.ts";
 import { serializeRefresh } from "../src/config/refresh.ts";
 import { readAuth, writeAuth } from "../src/config/oauth.ts";
@@ -34,6 +34,40 @@ describe("switched-off servers", () => {
     expect(off?.disabled).toBe(true);
     expect(on?.disabled).toBe(false);
     expect(dedupeServers([off!, on!]).map((e) => e.name)).toEqual(["node_repl"]);
+  });
+});
+
+describe("startup timeout", () => {
+  const stdio = (command: string, args: string[], extra: Record<string, unknown> = {}) =>
+    normalizeServer("s", { command, args, ...extra } as any, "config")!;
+
+  test("package runners are recognised, plain commands are not", () => {
+    expect(runsFetchedPackage("npx", ["-y", "firebase-tools@latest", "mcp"])).toBe(true);
+    expect(runsFetchedPackage("/Users/me/.bun/bin/bunx", ["-y", "firebase-tools@latest"])).toBe(true);
+    expect(runsFetchedPackage("uvx", ["semble"])).toBe(true);
+    expect(runsFetchedPackage("npm", ["exec", "pkg"])).toBe(true);
+    expect(runsFetchedPackage("bun", ["x", "pkg"])).toBe(true);
+    expect(runsFetchedPackage("pnpm", ["dlx", "pkg"])).toBe(true);
+    expect(runsFetchedPackage("uv", ["tool", "run", "pkg"])).toBe(true);
+    expect(runsFetchedPackage("npx.cmd", ["pkg"])).toBe(true);
+    expect(runsFetchedPackage("node", ["server.js"])).toBe(false);
+    expect(runsFetchedPackage("bun", ["run", "server.ts"])).toBe(false);
+    expect(runsFetchedPackage("npm", ["start"])).toBe(false);
+  });
+
+  // Regression: firebase-tools via `bunx -y firebase-tools@latest mcp` took
+  // ~20s idle and over 30s with several sessions indexing, so it was cached as
+  // "timed out after 30000ms" and never reached the catalog.
+  test("a package runner gets longer than the 30s default", () => {
+    expect(startupTimeoutMs(stdio("bunx", ["-y", "firebase-tools@latest", "mcp"]), undefined)).toBe(90_000);
+    expect(startupTimeoutMs(stdio("node", ["server.js"]), undefined)).toBe(30_000);
+  });
+
+  test("startupTimeoutSec and an explicit caller timeout still win", () => {
+    expect(startupTimeoutMs(stdio("npx", ["pkg"], { startupTimeoutSec: 200 }), undefined)).toBe(200_000);
+    expect(startupTimeoutMs(stdio("npx", ["pkg"], { startupTimeoutSec: 10 }), undefined)).toBe(10_000);
+    expect(startupTimeoutMs(stdio("npx", ["pkg"]), 180_000)).toBe(180_000);
+    expect(startupTimeoutMs(stdio("node", ["s.js"], { startupTimeoutSec: 5 }), 60_000, true)).toBe(60_000);
   });
 });
 

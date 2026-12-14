@@ -13,10 +13,47 @@ import { ensureManaged, isManaged } from "../../util/managed.ts";
 
 const CLIENT_INFO = { name: "autorouter", version: "0.1.0" };
 const DEFAULT_TIMEOUT_MS = 30_000;
+/**
+ * For a server a package runner starts. `npx pkg@latest` asks the registry on
+ * every launch and `bunx`/`uvx` download whenever their copy is missing or
+ * stale, so the first answer can be well past 30s — firebase-tools routinely
+ * was, more so with several sessions indexing at once — and the timeout then
+ * sat in the catalog as the server's error until the next reindex.
+ */
+const PACKAGE_RUNNER_TIMEOUT_MS = 90_000;
+
+/** Whether a command line runs a package that may be fetched on launch. */
+export function runsFetchedPackage(command: string, args: string[] = []): boolean {
+  const program = (command.split(/[\\/]/).pop() ?? command).replace(/\.(cmd|exe)$/i, "");
+  if (program === "npx" || program === "bunx" || program === "uvx" || program === "pnpx") return true;
+  if (program === "npm") return args[0] === "exec" || args[0] === "x";
+  if (program === "bun") return args[0] === "x";
+  if (program === "pnpm" || program === "yarn") return args[0] === "dlx";
+  if (program === "uv") return args[0] === "tool" && args[1] === "run";
+  return false;
+}
+
+/**
+ * How long connect() waits for a server's initialize answer. A configured
+ * startupTimeoutSec wins; otherwise the caller's timeout, else a default that
+ * allows for a package runner's download.
+ */
+export function startupTimeoutMs(
+  entry: ServerEntry,
+  timeoutMs: number | undefined,
+  interactive = false,
+): number {
+  const stdio = entry.transport === "stdio";
+  const base =
+    timeoutMs ??
+    (stdio && runsFetchedPackage(entry.command, entry.args) ? PACKAGE_RUNNER_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
+  const startup = stdio && entry.startupTimeoutSec ? entry.startupTimeoutSec * 1000 : 0;
+  return interactive ? Math.max(base, startup) : startup || base;
+}
 
 export async function connect(
   entry: ServerEntry,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs?: number,
   opts: {
     /**
      * Someone is watching: a stdio server's stderr goes to the terminal, and
@@ -46,8 +83,7 @@ export async function connect(
   const transport =
     entry.transport === "http" ? httpTransport(entry) : stdioTransport(entry, opts.interactive);
 
-  const startup = entry.transport === "stdio" && entry.startupTimeoutSec ? entry.startupTimeoutSec * 1000 : 0;
-  const timeout = opts.interactive ? Math.max(timeoutMs, startup) : startup || timeoutMs;
+  const timeout = startupTimeoutMs(entry, timeoutMs, opts.interactive);
 
   try {
     // The SDK applies its own 60s limit to the initialize request unless told
