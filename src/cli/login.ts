@@ -26,6 +26,8 @@ import {
 } from "../config/scopes.ts";
 import type { OAuthSettings, ServerEntry } from "../config/types.ts";
 import { runLocalLogin } from "./loginLocal.ts";
+import { ensureManaged, isManaged } from "../util/managed.ts";
+import { describeNetworkError } from "../util/net.ts";
 
 /**
  * Runs the OAuth authorization-code flow for one server and stores the grant.
@@ -121,6 +123,23 @@ export async function runLogin(opts: {
         `  autorouter login ${entry.name}`,
     };
   }
+  // A server the router runs has to be up before anything can be asked of it,
+  // and running the block as it is written now: `login` right after turning on
+  // the server's OAuth mode in `start.env` would otherwise discover against the
+  // old process, or against nothing.
+  if (isManaged(entry)) {
+    try {
+      await ensureManaged(entry, {
+        onLaunch: (restart) =>
+          console.error(
+            `${restart ? "Restarting" : "Starting"} ${entry.name}: ` +
+              `${[entry.start.command, ...entry.start.args].join(" ")}\n  Waiting for ${entry.url}…`,
+          ),
+      });
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  }
   if (opts.listScopes) return await describeScopes(entry);
 
   const configured = entry.oauth;
@@ -173,6 +192,42 @@ export async function runLogin(opts: {
 
   if (opts.device && opts.manual) {
     return { ok: false, message: "--device and --manual are different flows; pick one." };
+  }
+
+  // Checked here as well as where the client is stored: a mistake in the
+  // arguments is reported before anything goes out on the network.
+  if (opts.clientSecret && !opts.clientId && !configured?.clientId) {
+    return {
+      ok: false,
+      message: `${entry.name}: --client-secret needs a client to belong to; pass --client-id, or set oauth.clientId in the server's config.`,
+    };
+  }
+
+  // Asked before --force clears anything and before a browser opens: with no
+  // server to reach, or no authorization server behind it, there is no grant
+  // to replace and no page to open.
+  const probe = await probeOAuth(entry);
+  if (typeof probe === "object") {
+    return {
+      ok: false,
+      message:
+        `${entry.name}: could not reach ${entry.url}: ${probe.unreachable}\n` +
+        `  Nothing was changed. That address comes from ${entry.origin}; a server that is new or was just updated\n` +
+        `  may still hold a placeholder until its own setup is run. Check it with: autorouter doctor`,
+    };
+  }
+  if (probe === "none") {
+    return {
+      ok: true,
+      message:
+        `${entry.name} does not use OAuth, so there is nothing to log in to: it answers without a grant, ` +
+        `publishes no authorization metadata, and has no authorization endpoint.\n` +
+        `  It is usable as it is: autorouter list --server ${entry.name}\n` +
+        `  A server that reaches another service for you either signs in to it itself, usually with a link\n` +
+        `  from the first tool call that needs it, or has an OAuth mode to turn on where it is started` +
+        (isManaged(entry) ? ` (the\n  "env" of its "start" block). Turn that on and run this again.` : `.`) +
+        (configured ? `\n  The "oauth" block on ${entry.name} in the config is not used; remove it.` : ""),
+    };
   }
 
   // --force replaces a grant; it must not be a way to lose one. The old grant
@@ -252,6 +307,96 @@ export async function runLogin(opts: {
   if (mode.announce) console.log(mode.announce);
   return await authorize(entry, port, want, mode.kind, mode.info);
   }
+}
+
+/**
+ * What an http server is, as far as logging in goes: `"none"` when it has no
+ * OAuth to log in to, `{ unreachable }` when nothing answers at its address,
+ * and `"some"` for everything else, which is the normal flow's to handle.
+ *
+ * Without this the flow carried on with whatever the spec's fallbacks produced.
+ * No metadata reads as "no registration endpoint", so the user was told to
+ * register an OAuth app for a server that has no authorization server, or for
+ * a host that does not exist (a plugin whose address is still its placeholder);
+ * and with a client already configured the browser was opened on
+ * `<origin>/authorize`, which is a 404. Workspace MCP's legacy mode is the
+ * no-OAuth case: it signs in to Google itself and puts nothing in front of the
+ * MCP endpoint.
+ *
+ * `"none"` needs three things to hold, cheapest first. A server that wants a
+ * grant answers the first with 401, so an ordinary login pays one extra request.
+ *   - it accepts an `initialize` with no credentials,
+ *   - discovery finds no authorization-server metadata, and
+ *   - the endpoint the pre-metadata spec falls back to, `/authorize` on the
+ *     server's origin, does not exist.
+ * Anything inconclusive (a timeout) is `"some"`, so the normal flow reports
+ * it. So is a server whose config names its authorization server: there is
+ * nothing to find out, and what is wrong with that setting is the flow's to say.
+ */
+export async function probeOAuth(
+  entry: Extract<ServerEntry, { transport: "http" }>,
+  fetchFn: typeof fetch = fetch,
+): Promise<"none" | "some" | { unreachable: string }> {
+  if (entry.oauth?.authServerMetadataUrl) return "some";
+  const quick = () => AbortSignal.timeout(10_000);
+  let hello: Response;
+  try {
+    hello = await fetchFn(entry.url, {
+      method: "POST",
+      headers: {
+        ...entry.headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "autorouter", version: "0" },
+        },
+      }),
+      signal: quick(),
+    });
+  } catch (err) {
+    // Slow is not the same as absent: only a connection that could not be made
+    // at all (no such host, nothing listening, a refused certificate) says so.
+    const name = err instanceof Error ? err.name : "";
+    if (name === "TimeoutError" || name === "AbortError") return "some";
+    return { unreachable: describeNetworkError(err) ?? (err instanceof Error ? err.message : String(err)) };
+  }
+  try {
+    const session = hello.headers.get("mcp-session-id");
+    await hello.body?.cancel().catch(() => {});
+    if (!hello.ok) return "some";
+    // The probe opened a session it will never use; hand it back.
+    if (session) {
+      void fetchFn(entry.url, {
+        method: "DELETE",
+        headers: { ...entry.headers, "mcp-session-id": session },
+        signal: quick(),
+      }).then((r) => r.body?.cancel(), () => {});
+    }
+
+    const info = await discoverServerInfo(entry.url, entry.oauth, fetchFn);
+    if (info.authorizationServerMetadata) return "some";
+
+    const fallback = await fetchFn(new URL("/authorize", entry.url), { redirect: "manual", signal: quick() });
+    await fallback.body?.cancel().catch(() => {});
+    return fallback.status === 404 ? "none" : "some";
+  } catch {
+    return "some";
+  }
+}
+
+/** True when an http server has no OAuth to log in to; see probeOAuth. */
+export async function usesNoOAuth(
+  entry: Extract<ServerEntry, { transport: "http" }>,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  return (await probeOAuth(entry, fetchFn)) === "none";
 }
 
 /**

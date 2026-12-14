@@ -6,10 +6,10 @@
   const root = document.documentElement;
   if (matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) return;
 
-  // The opening is for arriving at the top of the page: not for a link to a section,
-  // and not for coming back with the back button.
+  // The opening is for arriving at the top of the home page: not for another page, not for
+  // a link to a section, and not for coming back with the back button.
   const entry = performance.getEntriesByType("navigation")[0];
-  const intro = !location.hash && !(entry && entry.type === "back_forward");
+  const intro = location.pathname === "/" && !location.hash && !(entry && entry.type === "back_forward");
 
   root.classList.add("motion", "loading");
   if (intro) {

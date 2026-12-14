@@ -5,11 +5,15 @@
 import * as logos from "./logos";
 import { TOKENS, formatTokens } from "./meter";
 
+// Sections of the home page are written from the root, so the same links work from the
+// docs and the blog.
 export const NAV = [
-  { href: "#features", label: "Features" },
-  { href: "#how", label: "How it works" },
-  { href: "#pricing", label: "Pricing" },
-  { href: "#faq", label: "FAQ" },
+  { href: "/#features", label: "Features" },
+  { href: "/#how", label: "How it works" },
+  { href: "/#pricing", label: "Pricing" },
+  { href: "/#faq", label: "FAQ" },
+  { href: "/docs", label: "Docs" },
+  { href: "/blog", label: "Blog" },
 ] as const;
 
 export const CLIENTS = [
@@ -17,6 +21,7 @@ export const CLIENTS = [
   { id: "codex", label: "Codex", logo: logos.openai },
   { id: "cursor", label: "Cursor", logo: logos.cursor },
   { id: "vscode", label: "VS Code", logo: logos.vscode },
+  { id: "antigravity", label: "Antigravity", logo: logos.google },
 ] as const;
 
 export const FAQ = [
@@ -26,7 +31,7 @@ export const FAQ = [
   },
   {
     q: "Which clients does it work with?",
-    a: "`autorouter init` sets it up for Claude Code, Codex, Cursor and VS Code. Tool promotion works in Claude Code 2.1.232 or later, GitHub Copilot and opencode. Other MCP clients, such as Gemini CLI and Claude Desktop, use the same search, describe and call tools, and the schema arrives with the search result.",
+    a: "`autorouter init` sets it up for Claude Code, Codex, Cursor, VS Code and Antigravity. Tool promotion works in Claude Code 2.1.232 or later, GitHub Copilot and opencode. Other MCP clients, such as Gemini CLI and Claude Desktop, use the same search, describe and call tools, and the schema arrives with the search result.",
   },
   {
     q: "Do I need an API key?",

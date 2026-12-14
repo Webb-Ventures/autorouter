@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
 import { PageMotion } from "@/components/PageMotion";
-import { SITE } from "@/lib/site";
+import { OG_IMAGE, SITE } from "@/lib/site";
 import "./globals.css";
 
 // Both faces are variable fonts under the SIL Open Font Licence (public/fonts/*.LICENSE.txt).
@@ -44,6 +44,7 @@ export const metadata: Metadata = {
     "Codex",
     "Cursor",
     "VS Code",
+    "Antigravity",
   ],
   openGraph: {
     type: "website",
@@ -51,7 +52,7 @@ export const metadata: Metadata = {
     title: SITE.title,
     description: SITE.description,
     url: "/",
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: `${SITE.name}: ${SITE.headline}` }],
+    images: [OG_IMAGE],
   },
   twitter: {
     card: "summary_large_image",
@@ -59,7 +60,15 @@ export const metadata: Metadata = {
     description: SITE.description,
     images: ["/og.png"],
   },
-  icons: { apple: "/apple-touch-icon.png" },
+  // Written out rather than left to app/icon.*: both files are in public/, under names
+  // that never change. The .ico is what browsers ask for by name; those that can use the SVG.
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "32x32" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
   robots: {
     index: true,
     follow: true,

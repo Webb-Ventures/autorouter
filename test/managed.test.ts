@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseAddSpec, runAdd, runRemove } from "../src/cli/add.ts";
 import { runAdopt } from "../src/cli/adopt.ts";
+import { runLogin } from "../src/cli/login.ts";
 import { connect } from "../src/catalog/providers/mcp.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
 import { resolveConfig } from "../src/config/resolve.ts";
@@ -255,6 +256,24 @@ describe("lifecycle", () => {
       foreign.kill();
       await once(foreign, "exit");
     }
+  }, 30_000);
+
+  test("login starts it before asking what it supports", async () => {
+    const { start } = managed("login");
+    await writeFile(
+      process.env.AUTOROUTER_CONFIG!,
+      JSON.stringify({
+        import: [],
+        servers: { local: { url, start: { command: start.command, args: start.args, env: start.env } } },
+      }),
+    );
+    expect(await listening()).toBe(false);
+    const result = await runLogin({ server: "local", cwd: dir });
+    expect(await boots()).toBe(1);
+    // The fixture has no OAuth, which login could only learn from a running server.
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).toContain('"start" block');
   }, 30_000);
 
   test("a pooled connection survives the server being stopped", async () => {

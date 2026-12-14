@@ -29,8 +29,8 @@ export function PageMotion() {
 
     // The nav marks the section being read.
     const links = new Map<Element, Element>();
-    for (const link of document.querySelectorAll('.masthead nav a[href^="#"]')) {
-      const section = document.getElementById(link.getAttribute("href")!.slice(1));
+    for (const link of document.querySelectorAll('.masthead nav a[href^="/#"]')) {
+      const section = document.getElementById(link.getAttribute("href")!.slice(2));
       if (section) links.set(section, link);
     }
     // Two sections can straddle the reading line; the later one is the one being read.

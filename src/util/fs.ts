@@ -1,4 +1,18 @@
-import { readFile, writeFile, readdir, stat, lstat, mkdir, realpath, rename, rm, chmod } from "node:fs/promises";
+import {
+  readFile,
+  writeFile,
+  readdir,
+  stat,
+  lstat,
+  mkdir,
+  realpath,
+  rename,
+  rm,
+  chmod,
+  copyFile,
+  symlink,
+  unlink,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -65,6 +79,43 @@ export async function exists(path: string): Promise<boolean> {
 
 export async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
+}
+
+/**
+ * Copies a directory and everything in it. Links are followed, so the copy
+ * stands on its own; `.git` and `node_modules` are left behind.
+ */
+export async function copyTree(from: string, to: string): Promise<void> {
+  await mkdir(to, { recursive: true });
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    if (entry.name === ".git" || entry.name === "node_modules") continue;
+    const src = join(from, entry.name);
+    const dest = join(to, entry.name);
+    const info = await stat(src).catch(() => null);
+    if (!info) continue; // A broken link has nothing to copy.
+    if (info.isDirectory()) await copyTree(src, dest);
+    else if (info.isFile()) await copyFile(src, dest);
+  }
+}
+
+/** Removes a file, a directory and its contents, or a link (never what it points at). */
+export async function removePath(path: string): Promise<void> {
+  const info = await lstat(path).catch(() => null);
+  if (!info) return;
+  if (info.isSymbolicLink() || !info.isDirectory()) await unlink(path);
+  else await rm(path, { recursive: true, force: true });
+}
+
+/** Makes `path` a symbolic link to `target`. */
+export async function linkTo(target: string, path: string): Promise<void> {
+  await symlink(target, path);
+}
+
+/** Where a symbolic link leads, resolved; null when `path` is not a link. */
+export async function linkTarget(path: string): Promise<string | null> {
+  const info = await lstat(path).catch(() => null);
+  if (!info?.isSymbolicLink()) return null;
+  return await realpath(path).catch(() => null);
 }
 
 /** Recursive search for files with an exact basename, e.g. "SKILL.md". */
