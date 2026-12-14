@@ -86,6 +86,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A stdio server launched through a package runner (`npx`, `bunx`, `uvx`,
+  `pnpm dlx`, `npm exec`, `bun x`, `uv tool run`) now has 90 seconds to answer
+  its first request instead of 30. One like `bunx -y firebase-tools@latest mcp`
+  could take longer while the runner checked for or fetched a release, more so
+  with several sessions indexing at once, and was left out of the catalog as
+  `timed out after 30000ms` until the next reindex. A `startupTimeoutSec` in the
+  server's config still decides it.
 - `autorouter login` no longer fails with `Invalid code_verifier` (Stripe's
   wording; other providers say `invalid_grant`) while other sessions are open.
   The login kept its PKCE verifier, state and newly registered client in the
