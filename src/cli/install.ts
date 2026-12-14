@@ -300,7 +300,7 @@ export async function runInstall(
       (starts ? ` A first run can be slow while a command downloads…` : ""),
   );
 
-  // A small pool, results reported in config order as each finishes.
+  // A small pool. Each line is printed as its server finishes; `outcomes` keeps config order.
   let next = 0;
   const worker = async () => {
     while (next < steps.length) {
