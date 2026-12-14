@@ -17,6 +17,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `autorouter install [server...]` sets up every server the router's config
+  already lists, for a machine whose config was copied from another one or
+  written by a tool that manages several. Each server is started once, so
+  whatever its command downloads (`npx`, `uvx`) is fetched now rather than on its
+  first call, and the catalog is rebuilt from what they listed. It reports each
+  server as installed, ready (remote), needing a sign-in, skipped or failed, and
+  says why a server was skipped: marked `"enabled": false` or `"disabled": true`,
+  a command or working folder not on this machine, a `${VAR}` or `secret://`
+  reference left unresolved, or a project folder that is not here. `--dry-run`
+  only reports. `autorouter init` offers it when the config already lists
+  servers; it asks first, `--install` skips the question and `--yes` alone
+  leaves it out.
 - Skills in `~/.codex/skills`, `~/.agents/skills` and a repo's `.codex/skills`
   are indexed by default, beside the `.agents/skills` and Claude Code folders
   already read, so a skill installed for Codex is searchable from every client.

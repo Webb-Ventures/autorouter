@@ -40,6 +40,33 @@ autorouter adopt --target claude     # ← the step that actually saves context
 That is a one-time migration of what you already have. New servers do not need
 it — see [Adding an MCP server](#adding-an-mcp-server).
 
+### A machine whose config already lists servers
+
+When `~/.config/autorouter/config.json` was copied from another machine (or
+written by a tool that keeps one config for several), every server in it is
+listed but none has been fetched here yet. `autorouter install` sets them all up
+in one step:
+
+```sh
+autorouter install --dry-run      # what it would start, and what it would skip
+autorouter install                # every server the config lists
+autorouter install semble gemini  # just these
+```
+
+Each server is started once, so whatever its command fetches (`npx`, `uvx`)
+is downloaded now rather than on its first call, and what it offers goes
+into the catalog. Remote servers are connected to; one that answers with a 401
+is listed as needing `autorouter login`. A server is skipped, with the reason,
+when it is marked `"enabled": false` or `"disabled": true`, when its command or
+working folder is not on this machine (a missing `uvx` says to install uv), when
+it names a `${VAR}` or `secret://` reference nothing has resolved, or when it
+belongs to a project folder this machine does not have. Nothing outside the
+config is installed: a missing launcher is reported, not fetched.
+
+`autorouter init` offers the same when the config already lists servers. It
+asks first, since installing runs every command in the config; `--install` does
+it without asking, and `--yes` alone leaves it out.
+
 **`adopt` is not optional.** Registering the router alongside your existing
 servers is a net _increase_: their schemas are still loaded and the router adds
 four more tools. `adopt` moves the downstream entries out of the harness config
@@ -778,6 +805,8 @@ autorouter set foo --env K=V --unset-env OLD        # or -- <cmd> … for a new 
 autorouter update foo ws                            # newest release of these servers, restarted
 autorouter update --servers                         # every server
 autorouter remove linear
+autorouter install --dry-run                        # servers the config lists: what would start, what is skipped
+autorouter install                                  # set them all up on this machine
 
 autorouter skill add ~/notes/skills/triage          # a skill for every project, kept in ~/.autorouter
 autorouter skill add ./checklist --project          # for this project only; the repo is not touched
