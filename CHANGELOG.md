@@ -17,6 +17,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `autorouter install [server...]` sets up every server the router's config
+  already lists, for a machine whose config was copied from another one or
+  written by a tool that manages several. Each server is started once, so
+  whatever its command downloads (`npx`, `uvx`) is fetched now rather than on its
+  first call, and the catalog is rebuilt from what they listed. It reports each
+  server as installed, ready (remote), needing a sign-in, skipped or failed, and
+  says why a server was skipped: marked `"enabled": false` or `"disabled": true`,
+  a command or working folder not on this machine, a `${VAR}` or `secret://`
+  reference left unresolved, or a project folder that is not here. `--dry-run`
+  only reports. `autorouter init` offers it when the config already lists
+  servers; it asks first, `--install` skips the question and `--yes` alone
+  leaves it out.
+- Skills in `~/.codex/skills`, `~/.agents/skills` and a repo's `.codex/skills`
+  are indexed by default, beside the `.agents/skills` and Claude Code folders
+  already read, so a skill installed for Codex is searchable from every client.
+  `adopt` leaves them out of what it hides in Claude Code, which never loaded
+  them; a skill that is also in a Claude folder is still hidden there. A config
+  that sets `skillPaths` keeps its own list.
+- `autorouter skill add <path>` gives the router a skill of its own, kept in
+  `~/.autorouter/skills` and searchable from every project and harness. With
+  `--project [dir]` it is kept for one project only
+  (`~/.autorouter/project-skills/<repo>-<hash>`), found from that repo, its
+  subfolders and its git worktrees. Either way no file is written in a repo and
+  no harness setting changes. A path may be a skill folder, a folder of them, or
+  a single Markdown file; `--link` links to the original instead of copying it
+  and `--force` replaces a skill of the same name. `skill list`, `skill remove`
+  and `skill dir` go with it. A project's skill wins over a shared one of the
+  same name, and both over a harness's.
 - Antigravity is a supported harness. `autorouter init --target antigravity`
   registers the router in `~/.gemini/config/mcp_config.json` and adds the primer
   to `~/.gemini/GEMINI.md`; `adopt`, `restore`, auto-adopt and `doctor` cover it
@@ -95,6 +123,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `autorouter login` starts a server the router manages before asking what it
   supports, and restarts it when its `start` block changed, so turning on a
   server's OAuth mode in `start.env` and logging in is one step.
+- A stdio server launched through a package runner (`npx`, `bunx`, `uvx`,
+  `pnpm dlx`, `npm exec`, `bun x`, `uv tool run`) now has 90 seconds to answer
+  its first request instead of 30. One like `bunx -y firebase-tools@latest mcp`
+  could take longer while the runner checked for or fetched a release, more so
+  with several sessions indexing at once, and was left out of the catalog as
+  `timed out after 30000ms` until the next reindex. A `startupTimeoutSec` in the
+  server's config still decides it.
 - `autorouter login` no longer fails with `Invalid code_verifier` (Stripe's
   wording; other providers say `invalid_grant`) while other sessions are open.
   The login kept its PKCE verifier, state and newly registered client in the

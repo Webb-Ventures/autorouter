@@ -28,7 +28,10 @@ The first of these that exists is used:
     // a local http server the router starts once and every session shares
     "local": { "url": "http://localhost:8000/mcp", "start": { "command": "…", "args": [], "env": {} } }
   },
-  "skillPaths": ["~/.claude/skills", ".claude/skills", "~/.gemini/config/skills", ".agents/skills"],
+  "skillPaths": [
+    "~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills",
+    "~/.agents/skills", ".agents/skills", "~/.codex/skills", ".codex/skills"
+  ],
   "exclude": ["media.generate_video"],
   "alwaysExpose": ["code-search.search"],
   "confirm": ["database.execute_statement"],
@@ -53,7 +56,7 @@ The first of these that exists is used:
 | --- | --- |
 | `import` | Which sources to read servers from: the five clients, installed Claude Code `plugins`, and `cmux`. If you set it yourself, list every one you want |
 | `servers` | Servers registered with the router itself. `autorouter add`, `set` and `remove` edit this. See [Adding and managing servers](/docs/servers) |
-| `skillPaths` | Directories searched for `SKILL.md` files |
+| `skillPaths` | Directories searched for `SKILL.md` files. The defaults cover Claude Code (`.claude/skills`), Codex (`.codex/skills`), the shared `.agents/skills`, Antigravity and `~/.config/skills`, each in the home directory and in the repo. Setting it replaces the defaults |
 | `exclude` | Capabilities that are never surfaced at all |
 | `alwaysExpose` | Capabilities that stay first-class tools and are never adopted |
 | `confirm` | Capabilities whose first call is rejected and must be issued again with `confirm: true` |

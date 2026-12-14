@@ -163,6 +163,13 @@ export type RouterConfig = {
    * registered for one repo is not suddenly reachable from every other.
    */
   projects?: Record<string, { servers?: Record<string, RawServerConfig> }>;
+  /**
+   * Folders searched for SKILL.md files. `~/…` and absolute ones are user
+   * skills; a relative one is looked for in the working directory and each
+   * parent up to the git root. The defaults cover Claude Code (`.claude`),
+   * Codex (`.codex`), Antigravity (`~/.gemini/config`) and the folder several
+   * agents share (`.agents`). Setting this replaces the defaults.
+   */
   skillPaths: string[];
   /** Capability id globs that are never surfaced. */
   exclude: string[];
@@ -256,7 +263,16 @@ export type RouterConfig = {
 export const DEFAULT_CONFIG: RouterConfig = {
   import: ["claude", "codex", "cursor", "vscode", "antigravity", "plugins", "cmux"],
   servers: {},
-  skillPaths: ["~/.claude/skills", ".claude/skills", "~/.config/skills", "~/.gemini/config/skills", ".agents/skills"],
+  skillPaths: [
+    "~/.claude/skills",
+    ".claude/skills",
+    "~/.config/skills",
+    "~/.gemini/config/skills",
+    "~/.agents/skills",
+    ".agents/skills",
+    "~/.codex/skills",
+    ".codex/skills",
+  ],
   exclude: [],
   alwaysExpose: [],
   confirm: [],
