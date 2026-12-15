@@ -196,6 +196,53 @@ describe("dedupe", () => {
     expect(out[1]!.name).toBe("db-2");
   });
 
+  test("keeps two accounts on one remote server, added under two names", () => {
+    const url = { url: "https://mcp.linear.app/mcp" };
+    const out = dedupeServers([
+      normalizeServer("linear", url, "claude")!,
+      normalizeServer("linear", url, "config")!,
+      normalizeServer("linear-wv", url, "config")!,
+    ]);
+    expect(out.map((e) => e.name)).toEqual(["linear", "linear-wv"]);
+    expect(out[0]!.origin).toBe("claude+config");
+    expect(out[1]!.origin).toBe("config");
+  });
+
+  test("a second name in another harness joins the copy that shares it", () => {
+    const url = { url: "https://mcp.linear.app/mcp" };
+    const out = dedupeServers([
+      normalizeServer("linear", url, "config")!,
+      normalizeServer("linear-wv", url, "config")!,
+      normalizeServer("linear-wv", url, "claude:mcp.json")!,
+    ]);
+    expect(out.map((e) => [e.name, e.origin])).toEqual([
+      ["linear", "config"],
+      ["linear-wv", "config+claude:mcp.json"],
+    ]);
+  });
+
+  test("keeps two copies of one local server, added under two names", () => {
+    const local = { command: "npx", args: ["-y", "@acme/mcp"] };
+    const out = dedupeServers([
+      normalizeServer("acme", local, "claude")!,
+      normalizeServer("acme", local, "config")!,
+      normalizeServer("acme-work", local, "config")!,
+    ]);
+    expect(out.map((e) => [e.name, e.transport, e.origin])).toEqual([
+      ["acme", "stdio", "claude+config"],
+      ["acme-work", "stdio", "config"],
+    ]);
+  });
+
+  test("keeps the same local server shipped by two plugins", () => {
+    const local = { command: "npx", args: ["-y", "@acme/mcp"] };
+    const out = dedupeServers([
+      normalizeServer("one:acme", local, "plugins")!,
+      normalizeServer("two:acme", local, "plugins")!,
+    ]);
+    expect(out.map((e) => e.name)).toEqual(["one:acme", "two:acme"]);
+  });
+
   test("drops self-references and disabled entries", () => {
     const out = dedupeServers([
       normalizeServer("autorouter", { command: "npx", args: ["autorouter", "serve"] }, "claude")!,
