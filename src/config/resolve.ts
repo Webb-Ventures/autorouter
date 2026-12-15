@@ -227,14 +227,37 @@ function dedupeKey(entry: ServerEntry): string {
     : `${specKey(entry)}\u0000${stable(entry.env)}\u0000${entry.cwd ?? ""}`;
 }
 
+/**
+ * Where a registration was written, without the file within it: "config" and
+ * "config:project" are both the router's own config, "claude" and
+ * "claude:mcp.json" both Claude Code's.
+ */
+function sourceOf(entry: ServerEntry): string {
+  return entry.origin.split(":")[0]!;
+}
+
 export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
-  const byKey = new Map<string, ServerEntry>();
+  // Each group is one server, and remembers every registration folded into it.
+  type Group = { entry: ServerEntry; members: { source: string; name: string }[] };
+  const groups: Group[] = [];
+  const byKey = new Map<string, Group[]>();
   const usedNames = new Set<string>();
   for (const entry of entries) {
     if (entry.disabled || isSelfReference(entry)) continue;
     const key = dedupeKey(entry);
-    const existing = byKey.get(key);
-    if (existing) {
+    // One source naming the same URL twice, under two names, means it: two
+    // accounts on one service (`linear` and `linear-wv`), each with its own
+    // grant, which is stored by name. Only registrations from different sources
+    // are the same server listed twice. Among the groups this one may join, the
+    // one that already carries its name comes first.
+    const source = sourceOf(entry);
+    const compatible = (byKey.get(key) ?? []).filter(
+      (g) => !g.members.some((m) => m.source === source && m.name !== entry.name),
+    );
+    const group = compatible.find((g) => g.members.some((m) => m.name === entry.name)) ?? compatible[0];
+    if (group) {
+      group.members.push({ source, name: entry.name });
+      const existing = group.entry;
       // Two registrations of one URL are one server, and its OAuth settings are
       // usually written in only one of them. Whichever name survives, the
       // settings must: losing them here would send login back to dynamic
@@ -261,13 +284,13 @@ export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
       // another server already holds that name, or two entries end up sharing it.
       if (entry.name.length < existing.name.length && !usedNames.has(entry.name)) {
         usedNames.delete(existing.name);
-        byKey.set(key, {
+        group.entry = {
           ...entry,
           ...(oauth ? { oauth } : {}),
           ...(login ? { login } : {}),
           ...(start ? { start } : {}),
           origin: `${existing.origin}+${entry.origin}`,
-        } as ServerEntry);
+        } as ServerEntry;
         usedNames.add(entry.name);
       } else {
         if (oauth && existing.transport === "http") existing.oauth = oauth;
@@ -281,7 +304,9 @@ export function dedupeServers(entries: ServerEntry[]): ServerEntry[] {
     let n = 2;
     while (usedNames.has(name)) name = `${entry.name}-${n++}`;
     usedNames.add(name);
-    byKey.set(key, { ...entry, name });
+    const created: Group = { entry: { ...entry, name }, members: [{ source, name: entry.name }] };
+    groups.push(created);
+    byKey.set(key, [...(byKey.get(key) ?? []), created]);
   }
-  return [...byKey.values()];
+  return groups.map((g) => g.entry);
 }
