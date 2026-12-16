@@ -72,6 +72,18 @@ See [Measuring context cost](/docs/context-cost).
 
 See [Adopt and restore](/docs/adopting) and [Repo skills and servers](/docs/repo-skills-and-servers).
 
+## The router's own skills
+
+| Command | What it does |
+| --- | --- |
+| `autorouter skill add <path…>` | Copies a skill folder, a folder of them, or a Markdown file into `~/.autorouter`. `--project` keeps it to this repo, `--link` links instead of copying, `--force` replaces one of the same name |
+| `autorouter skill add <owner/repo…>` | The same from a git repository: `owner/repo`, `owner/repo/folder`, `owner/repo@skill`, a GitHub link or any git URL, with `#ref` for a branch, tag or commit. `--skill a,b` takes only those, `--ref R` follows a branch or tag (a commit pins it), `--no-update` leaves it out of the background check |
+| `autorouter skill update [name…]` | Checks the repositories skills came from and updates what changed. `--check` only reports, `--force` also replaces skills edited here |
+| `autorouter skill adopt [name…]` | Moves skills `npx skills` installed globally behind the router, keeping their source so they stay up to date. `--dry-run` previews, `--restore` undoes the last one |
+| `autorouter skill list` | Shared skills and this project's, with where each came from |
+| `autorouter skill remove <name…>` | Takes one out; one from a repository stays out after an update |
+| `autorouter skill dir` | Prints the folder they are kept in |
+
 ## Servers
 
 | Command | What it does |

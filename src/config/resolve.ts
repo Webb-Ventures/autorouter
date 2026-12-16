@@ -188,6 +188,10 @@ function applyEnvOverrides(config: RouterConfig): void {
   if (env.AUTOROUTER_AUTO_ADOPT_PROJECT) {
     config.autoAdoptProject = env.AUTOROUTER_AUTO_ADOPT_PROJECT !== "0";
   }
+  if (env.AUTOROUTER_SKILL_UPDATE_HOURS) {
+    const n = Number.parseFloat(env.AUTOROUTER_SKILL_UPDATE_HOURS);
+    if (Number.isFinite(n) && n >= 0) config.skillUpdateHours = n;
+  }
   if (env.AUTOROUTER_ALLOW_ADD_SERVER) config.allowAddServer = env.AUTOROUTER_ALLOW_ADD_SERVER !== "0";
   if (env.AUTOROUTER_EMBEDDINGS_PROVIDER) {
     config.embeddings.provider = env.AUTOROUTER_EMBEDDINGS_PROVIDER as RouterConfig["embeddings"]["provider"];
