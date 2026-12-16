@@ -17,6 +17,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `autorouter skill add owner/repo` adds skills from a GitHub repository (or any
+  git URL: `owner/repo/folder`, `owner/repo@skill`, a GitHub link,
+  `git@host:o/r.git`, with `#ref` for a branch, tag or commit; `--skill a,b`
+  for some of them). The router records where each came from and keeps them up
+  to date: a running session checks every `skillUpdateHours` (default 6) with
+  one `git ls-remote`, fetches only when a commit moved, and rewrites only the
+  skills whose folder changed. A skill edited locally is left alone unless
+  `--force`d, a removed one stays removed, and a commit `--ref` pins a source.
+  `autorouter skill update [--check]` does it now.
+- `autorouter skill adopt` takes over the skills `npx skills` installed
+  globally: each is copied into `~/.autorouter/skills` with the repository the
+  installer's lock file records, so it is kept up to date the same way, and the
+  installer's copy, its links in every agent's skill folder and its lock entry
+  are removed, so no harness lists it any more. `--dry-run` previews,
+  `--restore` puts everything back from the saved copy.
+
 - `autorouter install [server...]` sets up every server the router's config
   already lists, for a machine whose config was copied from another one or
   written by a tool that manages several. Each server is started once, so
