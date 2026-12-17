@@ -1,5 +1,6 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   CallToolRequestSchema,
   GetPromptRequestSchema,
@@ -78,12 +79,53 @@ export function instructionsFor(
   ].join("\n");
 }
 
+/**
+ * Where a session gets its router, and gives it back.
+ *
+ * `serve` owns one router and moves it in place when the host reports another
+ * workspace. The daemon holds one router per folder, shared by every session
+ * in it, so a move there is a swap to that folder's router.
+ */
+export type SessionRouters = {
+  /** The router for `cwd`, or null when `current` already serves it. */
+  retarget(current: Router, cwd: string): Promise<Router | null>;
+  release(router: Router): Promise<void>;
+};
+
 export async function serve(opts: { cwd?: string } = {}): Promise<void> {
   // Embeddings warm in the background: until they are ready a search is
   // lexical, which is what it is anyway when no embedding provider is set.
   // Connecting first is not an option — the tool descriptions in the first
   // tools/list are built from the catalog, so it has to exist by then.
   const router = await Router.create({ cwd: opts.cwd, warmInBackground: true });
+  await runSession(
+    new StdioServerTransport(),
+    router,
+    {
+      retarget: async (current, cwd) => ((await current.retarget(cwd)) ? current : null),
+      release: (current) => current.close(),
+    },
+    (hangUp) => {
+      process.on("SIGINT", hangUp);
+      process.on("SIGTERM", hangUp);
+      // A closed stdin means the host is gone; nothing further can arrive.
+      process.stdin.on("end", hangUp);
+    },
+  );
+}
+
+/**
+ * One host's MCP session, over any transport: stdio for `serve`, a socket
+ * from the relay for the daemon. Resolves once the host has gone.
+ */
+export async function runSession(
+  transport: Transport,
+  initial: Router,
+  routers: SessionRouters,
+  /** Wires up whatever else means the host is gone; call `hangUp` then. */
+  onHangUp: (hangUp: () => void) => void,
+): Promise<void> {
+  let router = initial;
   const server = new Server(
     { name: NAME, version: VERSION },
     {
@@ -166,15 +208,14 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     if (!server.getClientCapabilities()?.roots) return;
     try {
       const { roots } = await server.listRoots();
-      const before = router.summary();
-      const moved = await router.retarget(workspaceRoot(roots.map((r) => r.uri)));
-      if (!moved) return;
+      const next = await routers.retarget(router, workspaceRoot(roots.map((r) => r.uri)));
+      if (!next) return;
+      router = next;
+      // Another workspace's servers, not ones added since the last search.
+      known = serverNames();
       log(`workspace: ${router.resolved.cwd}`);
       await adoptProject();
-      if (router.summary() !== before) {
-        server.sendToolListChanged?.();
-        server.sendPromptListChanged?.();
-      }
+      announceIfChanged();
     } catch {
       // A host that advertises roots but fails to list them keeps the startup root.
     }
@@ -308,9 +349,26 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     }
   }
 
+  /**
+   * What this session last told its host, compared against rather than the
+   * catalog before a refresh: under the daemon the router is shared, and a
+   * rebuild another session set off changes it under this one's feet.
+   */
+  let announced = router.summary();
+  const serverNames = () => new Set(router.resolved.servers.map((s) => s.name));
+  let known = serverNames();
+
+  function announceIfChanged(): void {
+    if (router.summary() === announced) return;
+    announced = router.summary();
+    log(`catalog changed — ${announced}`);
+    server.sendToolListChanged?.();
+    // A newly authorized server can contribute skills and commands too, so the
+    // slash-command list goes stale alongside the tool list.
+    server.sendPromptListChanged?.();
+  }
+
   async function refreshAndAnnounce(opts: { reindex?: boolean } = {}): Promise<void> {
-    const before = router.summary();
-    const had = new Set(router.resolved.servers.map((s) => s.name));
     let wasStale: boolean;
     if (opts.reindex) {
       // The forced build absorbs a changed harness config along with everything
@@ -323,14 +381,9 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
       wasStale = await router.refresh();
     }
     if (wasStale) await maybeAutoAdopt();
-    noteServerChanges(had);
-
-    if (router.summary() === before) return;
-    log(`catalog changed — ${router.summary()}`);
-    server.sendToolListChanged?.();
-    // A newly authorized server can contribute skills and commands too, so the
-    // slash-command list goes stale alongside the tool list.
-    server.sendPromptListChanged?.();
+    noteServerChanges(known);
+    known = serverNames();
+    announceIfChanged();
   }
 
   /**
@@ -445,7 +498,6 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
     return notes;
   }
 
-  const transport = new StdioServerTransport();
   await server.connect(transport);
   log(`ready — ${router.summary()}`);
   // Hosts without roots never call syncRoots, so the startup root is adopted here.
@@ -461,16 +513,13 @@ export async function serve(opts: { cwd?: string } = {}): Promise<void> {
       if (done) return;
       done = true;
       if (watcher) clearInterval(watcher);
-      router.close().catch(() => {});
+      routers.release(router).catch(() => {});
       // Saved results can hold production data; they go with the session.
       results.cleanup().finally(resolve);
     };
     server.onclose = finish;
     transport.onclose = finish;
-    process.on("SIGINT", finish);
-    process.on("SIGTERM", finish);
-    // A closed stdin means the host is gone; nothing further can arrive.
-    process.stdin.on("end", finish);
+    onHangUp(finish);
   });
 }
 

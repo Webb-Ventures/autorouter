@@ -515,9 +515,36 @@ registered; it takes a second call with `confirm: true` to write anything.
 With `update: true` the same tool changes an existing server the way
 `autorouter set` does, behind the same confirmation.
 
+### One router for every session
+
+`autorouter init` points the harness at a small relay,
+`~/.autorouter/bin/autorouter-relay` (a 3–4 MB Go binary using a few MB of memory),
+rather than at `autorouter serve`. Each session starts a relay; every relay
+hands its session to one `autorouter daemon`, which holds one catalog per
+folder and one connection to each server, however many sessions are open.
+
+- **Folder context.** The relay tells the daemon the session's folder
+  (`CLAUDE_PROJECT_DIR`, or its working directory), so a repo's `.mcp.json`
+  servers and skills reach only the sessions opened in that repo. Roots the
+  host sends later move the session as they do under `serve`.
+- **Started on demand.** The first relay starts the daemon; it exits ten
+  minutes after its last session closes. The socket lives in
+  `~/.autorouter/run/`, readable only by you.
+- **Restarts are invisible.** If the daemon exits or an upgrade replaces it,
+  the relay starts a new one and replays the session's handshake. A request
+  that was in flight at that moment fails, and the host can retry it.
+- **Fallback.** If the daemon can't be reached, the relay runs
+  `autorouter serve` for that session itself.
+- **Servers are shared.** Sessions share one process of each stdio server, so
+  a server that keeps state between calls (a browser, a REPL) keeps it across
+  sessions too.
+
+`autorouter init --no-relay` writes the old `autorouter serve` entry. Windows
+always gets that, as there is no relay for it yet.
+
 ### Sessions that are already running
 
-Every harness session runs its own router, and each one picks up a server
+Every harness session gets a router, and each one picks up a server
 however it was added — `autorouter add` in a terminal, an agent in another
 session, a hand edit of the config, a new grant from `autorouter login`:
 
@@ -1077,6 +1104,9 @@ pnpm run build         # esbuild: src/cli.ts and its dependencies into dist/cli.
 
 Development needs Node 22 or later and [pnpm](https://pnpm.io). The build is one file
 that runs on Node 18 and later, so `npx` works with nothing else installed.
+`pnpm run build` also cross-compiles the relay in `relay/` for Linux and macOS,
+which needs [Go](https://go.dev) 1.22 or later; without Go it warns and ships
+no relay, and `init` falls back to `autorouter serve`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the invariants worth knowing before
 changing anything — chiefly that nothing is spawned at startup, that every write

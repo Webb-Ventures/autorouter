@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { Router, CapabilityError } from "./router.ts";
 import { serve } from "./server/index.ts";
+import { runDaemon } from "./daemon/index.ts";
+import { cliLaunch, installRelay, refreshRelay } from "./util/relay.ts";
 import { runInit, HARNESS_CHOICES, isHarness, type Harness } from "./cli/init.ts";
 import { runDoctor } from "./cli/doctor.ts";
 import { runAudit } from "./cli/audit.ts";
@@ -108,7 +110,11 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter init --target <harness>   Register with claude|codex|cursor|vscode|
                                        antigravity. When the config already
                                        lists servers, offers to install them
-                                       (--install to do so without asking)
+                                       (--install to do so without asking).
+                                       On Linux and macOS the harness runs the
+                                       relay, which shares one daemon between
+                                       sessions; --no-relay runs \`serve\` per
+                                       session instead
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
                                        and, on Claude Code, its skills and
                                        plugins — behind the router. This is what
@@ -151,6 +157,7 @@ Options
                  --install is given too)
   --install      init: also run \`autorouter install\` for the servers the
                  config lists, without asking
+  --no-relay     init: register \`serve\`, one router per session, not the relay
   --project [D]  adopt/restore/approve: act on repo D (default: current dir)
                  audit: only sessions started in D
                  skill: the skills of project D only, not the shared ones
@@ -221,6 +228,18 @@ async function main(argv: string[]): Promise<number> {
       // answers it, beats both (see serve()).
       await serve({ cwd: workspaceRoot() });
       return 0;
+
+    case "daemon": {
+      // Started by the relay, which names the socket; see src/daemon.
+      if (typeof flags.socket !== "string" || !flags.socket) {
+        console.error("autorouter daemon is started by the relay: --socket <path> is required");
+        return 1;
+      }
+      // A package upgrade brings a new relay build; sessions pick it up from here.
+      await refreshRelay(VERSION).catch(() => {});
+      const idleSec = flags["idle-sec"] !== undefined ? Number(flags["idle-sec"]) : undefined;
+      return await runDaemon({ socket: flags.socket, idleSec });
+    }
 
     case "search":
       return await cmdSearch(positionals.join(" "), flags);
@@ -790,10 +809,13 @@ async function cmdInit(flags: Flags): Promise<number> {
   // Node runs as it is. A source checkout is TypeScript, so it is registered with the
   // flags this process was started with (tsx's loader, say), which are what make
   // the runtime able to read it.
-  const entry = process.argv[1] ?? "";
-  const fromSource = entry.endsWith(".ts");
-  const command = process.execPath;
-  const args = [...(fromSource ? process.execArgv : []), entry, "serve"];
+  // Where there is a relay for this platform, the harness runs that: a few MB
+  // per session, handing the session to one shared daemon. Elsewhere, or with
+  // --no-relay, it runs `serve`, a whole router per session.
+  const relay = flags["no-relay"] ? null : await installRelay(VERSION);
+  const launch = cliLaunch();
+  const command = relay ?? launch.node;
+  const args = relay ? [] : [...launch.args, "serve"];
 
   const notes = await runInit({ harness, command, args, yes: flags.yes });
   for (const note of notes) console.log(note);
@@ -1131,7 +1153,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "apply", "servers", "link", "install"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "apply", "servers", "link", "install"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;
