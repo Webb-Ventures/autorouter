@@ -280,7 +280,7 @@ export async function runUpdate(opts: {
   entry?: string;
   fetchFn?: typeof fetch;
   exists?: (p: string) => boolean;
-}): Promise<{ ok: boolean; message: string }> {
+}): Promise<{ ok: boolean; message: string; updated?: boolean }> {
   const entry = opts.entry ?? entryPath();
   const install = detectInstall(entry, opts.exists);
 
@@ -339,6 +339,7 @@ export async function runUpdate(opts: {
   }
   return {
     ok: true,
+    updated: true,
     message:
       `\nUpdated to ${latest.version}. Restart any harness with the router running to pick it up` +
       `\n(it is a long-lived stdio server, so an open session keeps the old build).`,

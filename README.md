@@ -594,6 +594,25 @@ folder and one connection to each server, however many sessions are open.
 `autorouter init --no-relay` writes the old `autorouter serve` entry. Windows
 always gets that, as there is no relay for it yet.
 
+A registration from before the relay keeps running `serve` until it is
+switched. After upgrading:
+
+```sh
+autorouter relay --dry-run   # every harness entry that runs `serve`, in every config
+autorouter relay             # switch them to the relay
+autorouter relay --off       # and back
+```
+
+It looks in every Claude Code install (`~/.claude.json` and each
+`~/.claude*/.claude.json`, project-scoped entries included), Cursor, VS Code,
+Antigravity and Codex. Only an entry that runs this router changes, and only
+its `command` and `args`: env and every other field stay. Codex's
+`config.toml` is edited in place, so its comments stay. Each file is copied to
+`~/.autorouter/relay-backups` first. `autorouter doctor` lists the entries
+still on `serve`, and `autorouter update` offers the switch after later
+upgrades. A config that another tool writes for you will be put back by that
+tool, so change the entry there as well.
+
 ### Sessions that are already running
 
 Every harness session gets a router, and each one picks up a server
@@ -909,6 +928,7 @@ autorouter approve playwright                       # let the router launch a re
 autorouter repair                                   # what older adopts moved out of repos (--apply)
 
 autorouter update                                   # upgrade autorouter in place
+autorouter relay                                    # move entries registered before the relay onto it
 autorouter update --check                           # is there a newer version?
 
 autorouter login                                    # which servers need a grant

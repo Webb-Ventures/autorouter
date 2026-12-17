@@ -2,7 +2,9 @@
 import { Router, CapabilityError } from "./router.ts";
 import { serve } from "./server/index.ts";
 import { runDaemon } from "./daemon/index.ts";
-import { cliLaunch, installRelay, refreshRelay } from "./util/relay.ts";
+import { join } from "node:path";
+import { cliLaunch, installRelay, refreshRelay, relayDir, relayPlatform, RELAY_NAME } from "./util/relay.ts";
+import { switchEntries, type Switched } from "./cli/relay.ts";
 import { runInit, HARNESS_CHOICES, isHarness, type Harness } from "./cli/init.ts";
 import { runDoctor } from "./cli/doctor.ts";
 import { runAudit } from "./cli/audit.ts";
@@ -10,7 +12,7 @@ import { runAdopt, runRestore } from "./cli/adopt.ts";
 import type { SkillMode } from "./cli/adoptExtras.ts";
 import { runAdd, runRemove } from "./cli/add.ts";
 import { runLogin, summarizeScopes } from "./cli/login.ts";
-import { runUpdate } from "./cli/update.ts";
+import { detectInstall, entryPath, runUpdate } from "./cli/update.ts";
 import { runSet } from "./cli/set.ts";
 import { runRefresh } from "./cli/refresh.ts";
 import { countListed, outcomeLine, runInstall } from "./cli/install.ts";
@@ -24,7 +26,7 @@ import { tuneConnectionRacing } from "./util/net.ts";
 import { absPath, claudeInstall, discoverClaudeInstalls, installLabel, type ClaudeInstall } from "./util/paths.ts";
 import { existsSync } from "node:fs";
 import { ask } from "./util/ask.ts";
-import { which } from "./util/proc.ts";
+import { runStreaming, which } from "./util/proc.ts";
 import { ensureManaged, isManaged, managedLogPath, stopManaged, type ManagedEntry } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
@@ -128,6 +130,10 @@ const USAGE = `autorouter — one search tool instead of every tool
                                        relay, which shares one daemon between
                                        sessions; --no-relay runs \`serve\` per
                                        session instead
+  autorouter relay [--dry-run]         Switch harness entries registered before
+                                       the relay (they run \`serve\`) to it, in
+                                       every harness config. Only command and
+                                       args change. --off switches them back
   autorouter adopt --target <harness>  Move that harness's other MCP servers —
                                        and, on Claude Code, its skills and
                                        plugins — behind the router. This is what
@@ -171,6 +177,7 @@ Options
   --install      init: also run \`autorouter install\` for the servers the
                  config lists, without asking
   --no-relay     init: register \`serve\`, one router per session, not the relay
+  --off          relay: switch relay entries back to \`serve\`
   --project [D]  adopt/restore/approve: act on repo D (default: current dir)
                  audit: only sessions started in D
                  skill: the skills of project D only, not the shared ones
@@ -259,6 +266,9 @@ async function main(argv: string[]): Promise<number> {
       return await runDaemon({ socket: flags.socket, idleSec });
     }
 
+    case "relay":
+      return await cmdRelay(flags);
+
     case "search":
       return await cmdSearch(positionals.join(" "), flags);
 
@@ -296,6 +306,11 @@ async function main(argv: string[]): Promise<number> {
         force: Boolean(flags.force),
       });
       console.log(result.message);
+      // The new build knows about entries the old one did not, so it is the
+      // one asked: it offers to move `serve` registrations to the relay.
+      if (result.updated) {
+        await runStreaming(process.execPath, [entryPath(), "relay", "--offer"]).catch(() => null);
+      }
       return result.ok ? 0 : 1;
     }
 
@@ -865,6 +880,80 @@ async function cmdInit(flags: Flags): Promise<number> {
 }
 
 /**
+ * `autorouter relay`: moves registrations written before the relay (each runs
+ * a whole `serve`) onto it, or back with --off. --offer is what `update` runs
+ * after an upgrade: it asks first, and says nothing when there is nothing to do.
+ */
+async function cmdRelay(flags: Flags): Promise<number> {
+  const off = Boolean(flags.off);
+  const offer = Boolean(flags.offer);
+  const dryRun = Boolean(flags["dry-run"]);
+  const launch = cliLaunch();
+  if (!off && !relayPlatform()) {
+    if (offer) return 0;
+    console.error(`There is no relay for ${process.platform}-${process.arch}; harnesses keep running \`serve\`.`);
+    return 1;
+  }
+  // The relay starts the daemon from this install. One that npx unpacked into
+  // its cache can be cleaned away under it.
+  const install = detectInstall(entryPath());
+  if (!off && install.kind === "transient") {
+    if (offer) return 0;
+    console.error(
+      `This copy was unpacked by ${install.runner} into a temporary cache, which the relay cannot rely on.\n` +
+        "  Install autorouter (npm install -g autorouter-mcp) and run `autorouter relay` from that.",
+    );
+    return 1;
+  }
+  const relayPath = join(relayDir(), RELAY_NAME);
+  const target = off
+    ? { command: launch.node, args: [...launch.args, "serve"] }
+    : { command: relayPath, args: [] as string[] };
+  const plan = await switchEntries({ to: off ? "serve" : "relay", target, dryRun: true });
+  for (const note of plan.notes) console.error(note);
+  if (!plan.switched.length) {
+    if (!offer) console.log(off ? "No harness entry runs the relay." : "No harness entry runs `serve`; nothing to switch.");
+    return 0;
+  }
+  const describe = (s: Switched) => `  ${s.name} in ${s.path}\n    ${[s.from.command, ...s.from.args].join(" ")}`;
+  const what = off ? "back to `serve`" : "to the relay, which shares one router between sessions";
+  if (dryRun) {
+    console.log(`Would switch ${plan.switched.length} entr${plan.switched.length === 1 ? "y" : "ies"} ${what}:`);
+    for (const s of plan.switched) console.log(describe(s));
+    return 0;
+  }
+  if (offer) {
+    console.log(`\n${plan.switched.length} harness entr${plan.switched.length === 1 ? "y runs" : "ies run"} a whole router per session:`);
+    for (const s of plan.switched) console.log(describe(s));
+    if (!process.stdin.isTTY || flags.yes) {
+      console.log("To share one router between them: autorouter relay");
+      return 0;
+    }
+    const { createInterface } = await import("node:readline/promises");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = ((await ask(rl, "Switch them to the relay now? [Y/n] ")) ?? "").trim().toLowerCase();
+    rl.close();
+    if (answer && answer !== "y" && answer !== "yes") {
+      console.log("Left as they are. To switch later: autorouter relay");
+      return 0;
+    }
+  }
+  if (!off && !(await installRelay(VERSION))) {
+    console.error("This build carries no relay for this platform; nothing was changed.");
+    return 1;
+  }
+  const done = await switchEntries({ to: off ? "serve" : "relay", target });
+  console.log(`Switched ${done.switched.length} entr${done.switched.length === 1 ? "y" : "ies"} ${what}:`);
+  for (const s of done.switched) console.log(describe(s));
+  console.log(
+    "\nThe previous files are in ~/.autorouter/relay-backups." +
+      "\nSessions already open keep what they started with; new ones use the change." +
+      "\nA config another tool writes for you will be put back by it: change the entry there too.",
+  );
+  return 0;
+}
+
+/**
  * After `init`: a config that already lists servers (copied from another
  * machine, or written by a tool that manages several) is the common case on a
  * new box, and every server in it is still to be fetched. Offered, never
@@ -1171,7 +1260,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "apply", "servers", "link", "install", "restore", "no-update"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "off", "offer", "apply", "servers", "link", "install", "restore", "no-update"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;
