@@ -37,6 +37,7 @@ The first of these that exists is used:
   "confirm": ["database.execute_statement"],
   "autoAdopt": true,
   "autoAdoptProject": true,
+  "skillUpdateHours": 6,
   "allowAddServer": false,
   "watchSec": 5,
   "promptMode": "commands",
@@ -67,6 +68,7 @@ The first of these that exists is used:
 | --- | --- | --- |
 | `autoAdopt` | `true` | Moves a server added to a client's config behind the router |
 | `autoAdoptProject` | `true` | Routes the current repo's `.mcp.json` servers and skills. See [Repo skills and servers](/docs/repo-skills-and-servers) |
+| `skillUpdateHours` | `6` | How often a running session checks the repositories skills were added from (`autorouter skill add owner/repo`, `autorouter skill adopt`) and updates the ones that changed. `0` turns it off |
 | `allowAddServer` | `false` | Exposes the `add_server` tool to the model |
 | `watchSec` | `5` | How often a running session looks for config changes. `0` means only when a request arrives |
 
@@ -135,6 +137,7 @@ Environment variables override the file, which lets each client pin its own beha
 | `AUTOROUTER_AUTO_ADOPT` | `autoAdopt` |
 | `AUTOROUTER_ALLOW_ADD_SERVER` | `allowAddServer` |
 | `AUTOROUTER_WATCH_SEC` | `watchSec` |
+| `AUTOROUTER_SKILL_UPDATE_HOURS` | `skillUpdateHours` |
 | `AUTOROUTER_RESULTS_MODE` | `resultsMode` |
 | `AUTOROUTER_SPILL_OVER_TOKENS` | `spillOverTokens` |
 

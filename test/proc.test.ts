@@ -83,3 +83,37 @@ describe("the Node build", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("descendants and reap", () => {
+  test("finds a process's whole tree and stops what is left of it", async () => {
+    const { spawn } = await import("node:child_process");
+    const { descendants, reap } = await import("../src/util/proc.ts");
+    // sh, with two children of its own that ignore SIGHUP-free exits of their parent.
+    const root = spawn("sh", ["-c", "sleep 30 & sleep 30 & wait"], { stdio: "ignore" });
+    await new Promise((r) => setTimeout(r, 300));
+    const tree = await descendants(root.pid!);
+    expect(tree.length).toBe(2);
+
+    root.kill("SIGKILL");
+    await new Promise((r) => root.once("exit", r));
+    // The sleeps outlive their parent; that is the leak.
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(tree.every(alive)).toBe(true);
+
+    await reap(tree, 1000);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(tree.some(alive)).toBe(false);
+  });
+
+  test("a process with no children has no descendants", async () => {
+    const { descendants } = await import("../src/util/proc.ts");
+    expect(await descendants(2 ** 22 + 12345)).toEqual([]);
+  });
+});

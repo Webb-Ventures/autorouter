@@ -497,3 +497,30 @@ describe("picking up a change without asking every server again", () => {
     }
   }, 60_000);
 });
+
+describe("other source files are fingerprinted by their bytes", () => {
+  /**
+   * The fleet daemon rewrites the router's config.json with the same bytes
+   * about once a minute. Each write used to rebuild every running router's
+   * catalog and reconnect every server that failed the last build.
+   */
+  test("a rewrite with the same bytes is not a change; new bytes are", async () => {
+    const { dir, cleanup } = await sandbox({});
+    try {
+      const { buildCatalog, isStale } = await import("../src/catalog/build.ts");
+      const { resolveConfig } = await import("../src/config/resolve.ts");
+      const configPath = process.env.AUTOROUTER_CONFIG!;
+      const same = await readFile(configPath, "utf8");
+      const catalog = await buildCatalog(await resolveConfig(join(dir, "proj")));
+      expect(catalog.sources[configPath]).toContain("#");
+
+      await rewrite(configPath, same);
+      expect(await isStale(catalog, 3600)).toBe(false);
+
+      await rewrite(configPath, JSON.stringify({ ...JSON.parse(same), exclude: ["x"] }));
+      expect(await isStale(catalog, 3600)).toBe(true);
+    } finally {
+      await cleanup();
+    }
+  }, 30_000);
+});
