@@ -56,6 +56,9 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      # The build targets Node so `npx` works for people without Bun; make sure
+      # the artifact actually runs there, not just under the toolchain that made it.
+      - uses: actions/setup-node@v7
       # The tests above run the source. These put the file that gets published through
       # the ones that launch the real router over a real pipe.
       - name: Test the built CLI
@@ -140,7 +143,7 @@ jobs:
         with:
           version: 10
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
