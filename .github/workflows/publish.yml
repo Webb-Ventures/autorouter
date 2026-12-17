@@ -119,6 +119,9 @@ jobs:
     # `tag` and `release` need this job, so they are skipped with it.
     if: needs.prepare.outputs.newer == 'true'
     runs-on: ubuntu-latest
+    env:
+      # A package must never ship without the relay; see scripts/build.mjs.
+      AUTOROUTER_REQUIRE_RELAY: "1"
     permissions:
       # OIDC, used twice: npm trusted publishing and the MCP registry login.
       # Between them the release needs no stored credential at all.
@@ -157,6 +160,12 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
 
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
@@ -314,7 +323,7 @@ jobs:
           package=true
           if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
             git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
-              src scripts package.json pnpm-lock.yaml server.json tsconfig.json README.md LICENSE \
+              src relay scripts package.json pnpm-lock.yaml server.json tsconfig.json README.md LICENSE \
               .github/workflows/publish.yml .github/scripts; then
             package=false
           fi
@@ -330,6 +339,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.package == 'true'
     runs-on: ubuntu-latest
+    env:
+      # A package must never ship without the relay; see scripts/build.mjs.
+      AUTOROUTER_REQUIRE_RELAY: "1"
     permissions:
       # npm trusted publishing, as the publish job. No environment: the trusted publisher on
       # npmjs.com is registered without one.
@@ -360,6 +372,12 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
 
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
