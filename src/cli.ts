@@ -28,7 +28,7 @@ import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
 import { cmdSkill } from "./cli/skill.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.3.13";
 
 const USAGE = `autorouter — one search tool instead of every tool
 
