@@ -109,7 +109,38 @@ func socketPath(cfg config, runDir string) string {
 		value, set := os.LookupEnv(name)
 		fmt.Fprintf(h, "%s=%t:%s\x00", name, set, value)
 	}
-	return filepath.Join(runDir, hex.EncodeToString(h.Sum(nil))[:16]+".sock")
+	name := hex.EncodeToString(h.Sum(nil))[:16] + ".sock"
+	if path := filepath.Join(runDir, name); len(path) <= maxSocketPath {
+		return path
+	}
+	// A deep home (a temp folder on macOS, a long AUTOROUTER_HOME) leaves no
+	// room in sun_path, and the socket could not be bound or reached there.
+	return filepath.Join("/tmp", fmt.Sprintf("autorouter-%d", os.Getuid()), name)
+}
+
+// maxSocketPath is what sun_path holds less its terminating NUL: 104 bytes on
+// macOS and the BSDs, 108 on Linux. The smaller one is used everywhere.
+const maxSocketPath = 103
+
+// privateDir makes dir, or checks the one there, as a directory only this user
+// can enter. A socket in /tmp would otherwise be one another user could plant
+// first, and the session's traffic would go to them.
+func privateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a directory of this user's; not using it for the daemon's socket", dir)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
 }
 
 // workspace is the folder the session is in, as `serve` would have found it.
@@ -125,11 +156,11 @@ func workspace() string {
 
 // dialDaemon connects to the daemon, starting it if nothing answers.
 func (r *relay) dialDaemon() (net.Conn, error) {
+	if err := privateDir(filepath.Dir(r.socket)); err != nil {
+		return nil, err
+	}
 	if conn, err := net.Dial("unix", r.socket); err == nil {
 		return conn, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(r.socket), 0o700); err != nil {
-		return nil, err
 	}
 	// One relay starts it; the others wait for the socket. A lock older than
 	// the start timeout belongs to a relay that died trying.

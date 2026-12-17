@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { userInfo } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -28,14 +29,13 @@ const runnable = process.platform !== "win32" && haveGo();
 describe.skipIf(!runnable)("one daemon for every session", () => {
   let dir: string;
   let relay: string;
-  let runDir: string;
+  let socket: string;
   let launchLog: string;
   const clients: Client[] = [];
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "autorouter-daemon-"));
     const bin = join(dir, ".autorouter", "bin");
-    runDir = join(dir, ".autorouter", "run");
     await mkdir(bin, { recursive: true });
     relay = join(bin, "autorouter-relay");
     execFileSync(go, ["build", "-o", relay, "."], {
@@ -57,6 +57,9 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
       }),
     );
     for (const project of ["alpha", "beta"]) await mkdir(join(dir, project), { recursive: true });
+    // Where the relay puts the socket: beside bin/, or under /tmp when that
+    // path is too long for one (macOS temp folders are).
+    socket = execFileSync(relay, ["--socket"], { env: sessionEnv("alpha"), encoding: "utf8" }).trim();
   }, 120_000);
 
   afterAll(async () => {
@@ -67,32 +70,33 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
       } catch {}
     }
     await sleep(500);
+    await rm(`${socket}.log`, { force: true });
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function daemonPids(): Promise<number[]> {
-    const files = await readdir(runDir).catch(() => [] as string[]);
-    const pids: number[] = [];
-    for (const f of files.filter((f) => f.endsWith(".pid"))) {
-      pids.push(Number((await readFile(join(runDir, f), "utf8")).trim()));
-    }
-    return pids;
+  async function daemonPids(sock = socket): Promise<number[]> {
+    const pid = await readFile(`${sock}.pid`, "utf8").catch(() => "");
+    return pid.trim() ? [Number(pid.trim())] : [];
   }
 
-  async function session(project: string): Promise<Client> {
+  function sessionEnv(project: string): Record<string, string> {
+    return {
+      ...(process.env as Record<string, string>),
+      AUTOROUTER_HOME: dir,
+      AUTOROUTER_CONFIG: join(dir, "autorouter.json"),
+      AUTOROUTER_CACHE_DIR: join(dir, "cache"),
+      CLAUDE_PROJECT_DIR: join(dir, project),
+    };
+  }
+
+  async function session(project: string, command = relay): Promise<Client> {
     const client = new Client({ name: "claude-code", version: "2.1.300" }, { capabilities: {} });
     await client.connect(
       new StdioClientTransport({
-        command: relay,
+        command,
         args: [],
         cwd: join(dir, project),
-        env: {
-          ...process.env,
-          AUTOROUTER_HOME: dir,
-          AUTOROUTER_CONFIG: join(dir, "autorouter.json"),
-          AUTOROUTER_CACHE_DIR: join(dir, "cache"),
-          CLAUDE_PROJECT_DIR: join(dir, project),
-        },
+        env: sessionEnv(project),
         stderr: "ignore",
       }),
     );
@@ -120,9 +124,12 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
     }
 
     expect(await daemonPids()).toHaveLength(1);
-    const log = await readFile(join(runDir, (await readdir(runDir)).find((f) => f.endsWith(".log"))!), "utf8");
-    expect(log).toContain(`in ${join(dir, "alpha")}`);
-    expect(log).toContain(`in ${join(dir, "beta")}`);
+    const log = await readFile(`${socket}.log`, "utf8");
+    // macOS reaches its temp folder through a symlink (/var → /private/var).
+    for (const project of ["alpha", "beta"]) {
+      const named = [join(dir, project), await realpath(join(dir, project))];
+      expect(named.some((p) => log.includes(`in ${p}`)), log).toBe(true);
+    }
     // Two folders, two routers, one connection to the downstream server for both.
     const launches = (await readFile(launchLog, "utf8")).trim().split("\n");
     expect(launches).toHaveLength(indexed + 1);
@@ -142,6 +149,30 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
     expect(text(await a!.callTool({ name: "find_capabilities", arguments: { query: "restart a container" } }))).toContain(
       "restart_container",
     );
+  }, 120_000);
+
+  test("a relay installed too deep for a socket path keeps its socket under /tmp", async () => {
+    // sun_path holds 104 bytes on macOS and 108 on Linux.
+    const deep = join(dir, "d".repeat(60), "e".repeat(40), ".autorouter", "bin");
+    await mkdir(deep, { recursive: true });
+    const deepRelay = join(deep, "autorouter-relay");
+    await copyFile(relay, deepRelay);
+    await copyFile(join(dir, ".autorouter", "bin", "relay.json"), join(deep, "relay.json"));
+    const deepSocket = execFileSync(deepRelay, ["--socket"], { env: sessionEnv("alpha"), encoding: "utf8" }).trim();
+    expect(deepSocket.startsWith(`/tmp/autorouter-${userInfo().uid}/`)).toBe(true);
+
+    const c = await session("alpha", deepRelay);
+    try {
+      expect(text(await c.callTool({ name: "find_capabilities", arguments: { query: "run a sql query" } }))).toContain(
+        "run_sql_query",
+      );
+      expect(await daemonPids(deepSocket)).toHaveLength(1);
+    } finally {
+      await c.close().catch(() => {});
+      for (const pid of await daemonPids(deepSocket)) process.kill(pid, "SIGTERM");
+      await sleep(300);
+      await rm(`${deepSocket}.log`, { force: true });
+    }
   }, 120_000);
 
   test("the relay is small", async () => {

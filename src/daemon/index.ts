@@ -1,6 +1,6 @@
 import net from "node:net";
 import { statSync } from "node:fs";
-import { chmod } from "node:fs/promises";
+import { chmod, lstat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Router } from "../router.ts";
@@ -172,6 +172,13 @@ export async function runDaemon(opts: { socket: string; idleSec?: number }): Pro
   const socket = resolve(opts.socket);
   const idleMs = Math.max(0, opts.idleSec ?? DEFAULT_IDLE_SEC) * 1000;
   await ensureDir(dirname(socket));
+  // The relay moves the socket to /tmp/autorouter-<uid> when the usual path is
+  // too long for a socket; a directory there someone else made is not ours.
+  const dirInfo = await lstat(dirname(socket));
+  if (!dirInfo.isDirectory() || (process.getuid && dirInfo.uid !== process.getuid())) {
+    log(`${dirname(socket)} is not a directory of this user's; refusing to listen there`);
+    return 1;
+  }
   await chmod(dirname(socket), 0o700).catch(() => {});
 
   // Two relays can start a daemon at once; the second finds the first.
