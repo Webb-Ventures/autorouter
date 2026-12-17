@@ -36,15 +36,77 @@ function sameTarget(a: ServerEntry, b: ServerEntry): boolean {
 }
 
 /**
+ * One live connection to a downstream server, shared by every pool whose entry
+ * launches or reaches exactly the same thing.
+ *
+ * A `serve` process has one pool, so this changes nothing there. The daemon
+ * holds a router per project folder, each with its own pool, and the sessions
+ * in it would otherwise start firebase, semble and the rest once per folder.
+ */
+type Slot = {
+  key: string;
+  client: Promise<Client>;
+  /** Pools holding it. The connection closes when the last one lets go. */
+  refs: number;
+  /** When the connection was begun, to tell one that predates an update. */
+  begun: number;
+  /** Told when the server goes away on its own (the process died, the socket closed). */
+  onLost: Set<() => void>;
+};
+
+const slots = new Map<string, Slot>();
+
+function targetKey(entry: ServerEntry): string {
+  return JSON.stringify({ ...entry, origin: "" });
+}
+
+function lease(entry: ServerEntry): Slot {
+  const key = targetKey(entry);
+  let slot = slots.get(key);
+  if (!slot) {
+    const fresh: Slot = { key, client: undefined as never, refs: 0, begun: Date.now(), onLost: new Set() };
+    fresh.client = connect(entry).then((client) => {
+      client.onclose = () => {
+        retire(fresh);
+        for (const lost of [...fresh.onLost]) lost();
+      };
+      return client;
+    });
+    // A failed connect is not offered to the next caller; it tries afresh.
+    fresh.client.catch(() => retire(fresh));
+    slots.set(key, fresh);
+    slot = fresh;
+  }
+  slot.refs++;
+  return slot;
+}
+
+/** New leases get a new connection; holders of this one keep it until they let go. */
+function retire(slot: Slot): void {
+  if (slots.get(slot.key) === slot) slots.delete(slot.key);
+}
+
+async function release(slot: Slot): Promise<void> {
+  if (--slot.refs > 0) return;
+  retire(slot);
+  try {
+    await (await slot.client).close();
+  } catch {}
+}
+
+/** How many downstream connections are open or opening in this process. For tests. */
+export function sharedConnections(): number {
+  return slots.size;
+}
+
+/**
  * Lazily-opened, reused connections to downstream servers. Nothing is spawned
  * until a capability from that server is actually called, which is what makes
  * the router cheap: 20 configured servers cost zero processes at rest.
  */
 export class ConnectionPool {
-  private clients = new Map<string, Promise<Client>>();
+  private leases = new Map<string, { slot: Slot; lost: () => void }>();
   private byName = new Map<string, ServerEntry>();
-  /** When each pooled connection was begun, to tell one that predates an update. */
-  private begun = new Map<string, number>();
 
   constructor(entries: ServerEntry[]) {
     for (const e of entries) this.byName.set(e.name, e);
@@ -56,6 +118,20 @@ export class ConnectionPool {
 
   names(): string[] {
     return [...this.byName.keys()];
+  }
+
+  /**
+   * Lets go of this pool's connection to `name`. `stale` also keeps every
+   * other pool from being handed it: the server was updated, or the grant it
+   * was opened with has been replaced.
+   */
+  private drop(name: string, stale = false): Promise<void> {
+    const held = this.leases.get(name);
+    if (!held) return Promise.resolve();
+    this.leases.delete(name);
+    held.slot.onLost.delete(held.lost);
+    if (stale) retire(held.slot);
+    return release(held.slot);
   }
 
   /**
@@ -71,45 +147,45 @@ export class ConnectionPool {
    */
   setEntries(entries: ServerEntry[]): void {
     const next = new Map(entries.map((e) => [e.name, e]));
-    for (const [name, client] of this.clients) {
+    for (const name of [...this.leases.keys()]) {
       const before = this.byName.get(name);
       const after = next.get(name);
       if (before && after && sameTarget(before, after)) continue;
-      this.clients.delete(name);
-      void client.then((c) => c.close()).catch(() => {});
+      void this.drop(name);
     }
     this.byName = next;
   }
 
   async get(serverName: string): Promise<Client> {
-    const existing = this.clients.get(serverName);
+    const existing = this.leases.get(serverName);
     if (existing) {
       try {
-        return await existing;
+        return await existing.slot.client;
       } catch {
-        // Only evict the promise that failed. A concurrent caller may already
-        // have replaced it with a fresh connection, and deleting that one
-        // orphans a live client nobody will close.
-        if (this.clients.get(serverName) === existing) this.clients.delete(serverName);
+        // Only drop the lease that failed. A concurrent caller may already
+        // have replaced it with a fresh connection, and dropping that one
+        // would orphan a live client nobody will close.
+        if (this.leases.get(serverName) === existing) void this.drop(serverName);
         else return this.get(serverName);
       }
     }
     const entry = this.byName.get(serverName);
     if (!entry) throw new Error(`unknown server: ${serverName}`);
 
-    const pending = connect(entry).then((client) => {
-      // Drop the cached promise when the process dies so the next call retries.
-      client.onclose = () => {
-        if (this.clients.get(serverName) === pending) this.clients.delete(serverName);
-      };
-      return client;
-    });
-    this.clients.set(serverName, pending);
-    this.begun.set(serverName, Date.now());
+    const slot = lease(entry);
+    // Drop the lease when the process dies so the next call reconnects.
+    const held = {
+      slot,
+      lost: () => {
+        if (this.leases.get(serverName) === held) void this.drop(serverName);
+      },
+    };
+    slot.onLost.add(held.lost);
+    this.leases.set(serverName, held);
     try {
-      return await pending;
+      return await slot.client;
     } catch (err) {
-      if (this.clients.get(serverName) === pending) this.clients.delete(serverName);
+      if (this.leases.get(serverName) === held) void this.drop(serverName);
       // A grant can expire between a reindex and a call, so the actionable
       // message has to exist on this path too, not just at index time.
       throw hinted(serverName, err, entry);
@@ -136,9 +212,7 @@ export class ConnectionPool {
         throw hinted(serverName, err, this.byName.get(serverName));
       }
     }
-    const stale = this.clients.get(serverName);
-    this.clients.delete(serverName);
-    void stale?.then((c) => c.close()).catch(() => {});
+    void this.drop(serverName, true);
     try {
       return await run(await this.get(serverName));
     } catch (err) {
@@ -175,10 +249,9 @@ export class ConnectionPool {
    * release for as long as the session lived.
    */
   dropBegunBefore(updated: Record<string, number>): void {
-    for (const [name, client] of this.clients) {
-      if ((this.begun.get(name) ?? 0) >= (updated[name] ?? 0)) continue;
-      this.clients.delete(name);
-      void client.then((c) => c.close()).catch(() => {});
+    for (const [name, held] of [...this.leases]) {
+      if (held.slot.begun >= (updated[name] ?? 0)) continue;
+      void this.drop(name, true);
     }
   }
 
@@ -190,20 +263,10 @@ export class ConnectionPool {
    * place. The next call reconnects with whatever is on disk now.
    */
   reset(): void {
-    const clients = [...this.clients.values()];
-    this.clients.clear();
-    for (const p of clients) void p.then((c) => c.close()).catch(() => {});
+    for (const name of [...this.leases.keys()]) void this.drop(name, true);
   }
 
   async closeAll(): Promise<void> {
-    const clients = [...this.clients.values()];
-    this.clients.clear();
-    await Promise.all(
-      clients.map(async (p) => {
-        try {
-          await (await p).close();
-        } catch {}
-      }),
-    );
+    await Promise.all([...this.leases.keys()].map((name) => this.drop(name)));
   }
 }

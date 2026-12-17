@@ -27,7 +27,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
         with:
@@ -39,6 +39,12 @@ jobs:
 
       # Only the CLI's own dependencies are needed here, not the site's or the
       # infrastructure's.
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
       - name: Typecheck
@@ -50,6 +56,9 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      # The build targets Node so `npx` works for people without Bun; make sure
+      # the artifact actually runs there, not just under the toolchain that made it.
+      - uses: actions/setup-node@v7
       # The tests above run the source. These put the file that gets published through
       # the ones that launch the real router over a real pipe.
       - name: Test the built CLI
@@ -125,16 +134,24 @@ jobs:
   package:
     name: package contents
     runs-on: ubuntu-latest
+    env:
+      AUTOROUTER_REQUIRE_RELAY: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
+
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
 
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
       - run: pnpm run build

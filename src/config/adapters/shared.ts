@@ -241,7 +241,9 @@ export function isSelfReference(entry: ServerEntry): boolean {
   for (const raw of candidates) {
     const base = (raw.split("/").pop() ?? raw).toLowerCase();
     const stem = base.replace(/\.(ts|js|mjs|cjs)$/, "");
-    if (stem === "autorouter" || stem === "autorouter-mcp" || stem === "mcp-router") return true;
+    if (stem === "autorouter" || stem === "autorouter-mcp" || stem === "autorouter-relay" || stem === "mcp-router") {
+      return true;
+    }
     // "npx autorouter serve" / "tsx .../autorouter/src/cli.ts"
     if (stem === "cli" || stem === "index") {
       const dirs = raw.toLowerCase().split("/");

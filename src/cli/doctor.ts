@@ -5,6 +5,8 @@ import { buildCatalog, saveCatalog } from "../catalog/build.ts";
 import { apiBackend, inferProvider, providerForModel } from "../selector/backends.ts";
 import { createProvider } from "../index/embeddings.ts";
 import { runAdopt } from "./adopt.ts";
+import { switchEntries } from "./relay.ts";
+import { relayPlatform } from "../util/relay.ts";
 import { HARNESSES, type Harness } from "./init.ts";
 import { hasAuth } from "../config/oauth.ts";
 import { isManaged } from "../util/managed.ts";
@@ -309,6 +311,18 @@ export async function runDoctor(cwd: string): Promise<string> {
     renderInjected(injected, routed),
   ].filter((s) => s.length);
   for (const section of extraSections) lines.push("", ...section);
+
+  // A registration from before the relay runs a whole router per session.
+  if (relayPlatform()) {
+    const { switched } = await switchEntries({ to: "relay", target: { command: "", args: [] }, dryRun: true }).catch(
+      () => ({ switched: [] }),
+    );
+    if (switched.length) {
+      lines.push("", `## Sessions`, `  ${switched.length} harness entr${switched.length === 1 ? "y runs" : "ies run"} a whole router per session (\`serve\`):`);
+      for (const s of switched) lines.push(`    ${s.name} in ${s.path}`);
+      lines.push("  `autorouter relay` switches them to the relay, which shares one router across sessions.");
+    }
+  }
 
   lines.push("", "Schemas are only part of the bill: `autorouter audit` reads your transcripts");
   lines.push("for what each API call actually re-reads, and which compaction window costs least.");
