@@ -384,6 +384,58 @@ autorouter skill remove release-checklist --project
 
 Running sessions find a new skill within a few seconds, with no reindex.
 
+### From a GitHub repository, kept up to date
+
+```sh
+autorouter skill add anthropics/skills --skill pdf,docx   # some skills from a repo
+autorouter skill add vercel-labs/agent-skills             # every skill in it
+autorouter skill add https://github.com/o/r/tree/main/skills/x
+autorouter skill add git@gitlab.com:team/skills.git#v2    # any git remote; #branch, tag or commit
+autorouter skill update --check                           # what is behind
+autorouter skill update                                   # bring them up to date now
+```
+
+An argument that is not a path on this machine is read as a repository:
+`owner/repo` (as `npx skills add` takes it), `owner/repo/folder`, `owner/repo@skill`,
+a GitHub link, or any git URL. The skills found in it are copied into the
+router's folder, and `.sources.json` there records the repository, the commit
+and each skill folder's git tree hash.
+
+- **Auto-update.** A running session checks each repository every
+  `skillUpdateHours` (default 6; `0` turns it off) with one `git ls-remote`, and
+  only fetches when a commit moved. Only skills whose folder changed are
+  rewritten; new skills in a whole-repo source are added. Many open sessions
+  share one check: it takes a lock and records when it ran.
+- **Pinned.** `--ref <commit>` (or `#<commit>`) pins a source, and `--no-update`
+  keeps one out of the background check. `autorouter skill update` still
+  works for it.
+- **Your edits win.** A skill changed in `~/.autorouter` since it was installed
+  is left as it is, and reported; `skill update <name> --force` replaces it.
+- **Removing.** `skill remove <name>` keeps it removed: an update will not add
+  it back. A skill deleted upstream keeps its copy here.
+- Private repositories work with whatever git credentials you already have
+  (credential helper, SSH agent). Nothing ever prompts.
+
+### Adopting what `npx skills` installed
+
+`npx skills add` keeps one copy of each skill in `~/.agents/skills` and links it
+into the skill folder of every agent you picked, so each of them lists it in
+every prompt. `autorouter skill adopt` moves them behind the router:
+
+```sh
+autorouter skill adopt --dry-run        # what would move, and which links would go
+autorouter skill adopt                  # all of them (or name some)
+autorouter skill adopt --restore        # undo the last adoption
+```
+
+Each skill is copied into `~/.autorouter/skills`, with the repository it came
+from (from `~/.agents/.skill-lock.json`), so it is kept up to date as above. The
+installer's copy, the links to it in every agent's folder and its lock entry are
+removed, so no harness lists it and `npx skills update` does not bring it back.
+All of that is saved under `~/.autorouter/adopted/npx-skills/` first. Skills a
+project installed (`.agents/skills`, `skills-lock.json`) are files in the repo
+and are left alone; the router already reads those folders.
+
 **Upgrading from an earlier version?** Before this, `adopt` emptied a repo's
 committed `.mcp.json` and moved its servers into the router's global config.
 `autorouter repair` lists what it moved, from the adopt backups; `--apply` puts
@@ -590,6 +642,7 @@ passes `reindex: true` to `find_capabilities` and gets the same thing.
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
   "autoAdopt": true, // move servers added to a harness behind the router
   "autoAdoptProject": true, // route the current repo's .mcp.json servers and skills
+  "skillUpdateHours": 6, // how often skills from a repository are checked for updates; 0 = never
   "allowAddServer": false, // expose the add_server tool to the model
   "watchSec": 5, // how often a running session looks for config changes; 0 = only on a request
   "promptMode": "commands", // slash commands: "all" | "commands" | "none"
@@ -841,6 +894,9 @@ autorouter skill add ~/notes/skills --link          # every skill in a folder, l
 autorouter skill list                               # shared, and this project's
 autorouter skill remove checklist --project
 autorouter skill dir --project                      # where this project's are kept
+autorouter skill add anthropics/skills --skill pdf  # from GitHub, kept up to date
+autorouter skill update [--check]                   # check those repositories now
+autorouter skill adopt [--dry-run | --restore]      # take over what npx skills installed
 
 autorouter adopt --target claude --dry-run          # preview, change nothing
 autorouter adopt --target claude --servers-only     # skip skills and plugins

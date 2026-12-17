@@ -92,6 +92,19 @@ const USAGE = `autorouter — one search tool instead of every tool
                                        keeps it to this project; --link points
                                        at the original rather than copying it;
                                        --force replaces one of the same name
+  autorouter skill add <owner/repo...> The same from a git repository:
+                                       owner/repo[/folder], owner/repo@skill, a
+                                       GitHub link or any git URL (#ref for a
+                                       branch, tag or commit). --skill a,b for
+                                       some of its skills, --ref R, --no-update.
+                                       Kept up to date in the background
+                                       (skillUpdateHours, default 6)
+  autorouter skill update [name...]    Check those repositories now (--check
+                                       only reports; --force replaces local edits)
+  autorouter skill adopt [name...]     Move what \`npx skills\` installed globally
+                                       behind the router: out of every agent's
+                                       skill folder, kept up to date from its
+                                       repository. --dry-run, --restore to undo
   autorouter skill list                The router's own skills: shared, and
                                        this project's
   autorouter skill remove <name...>    Take one out (--project for a project's)
@@ -162,10 +175,15 @@ Options
                  audit: only sessions started in D
                  skill: the skills of project D only, not the shared ones
   --link         skill add: link to the original, so edits to it are seen
+  --skill S      skill add <repo>: only these skills from it (comma-separated)
+  --ref R        skill add <repo>: branch or tag to follow; a commit pins it
+  --no-update    skill add <repo>: leave it out of the background update check
+  --restore      skill adopt: put back what the last adoption took from npx skills
   --apply        repair: make the changes (default is a dry run)
   --dry-run      adopt: show what would move, change nothing
                  update: print the upgrade command without running it
   --check        update: report the available version, install nothing
+                 skill update: report which repositories have new commits
   --force        adopt: proceed even if a server is unreachable
                  skill add: replace a skill of the same name
   --keep S       adopt: leave server S registered in the harness (comma-separated)
@@ -312,7 +330,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "skill":
     case "skills":
-      return await cmdSkill(positionals, flags);
+      return await cmdSkill(positionals, flags, repeated);
 
     case "adopt": {
       const root = projectFlag(flags);
@@ -1153,7 +1171,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "apply", "servers", "link", "install"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "apply", "servers", "link", "install", "restore", "no-update"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;

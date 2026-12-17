@@ -304,12 +304,7 @@ async function fingerprint(
         out[key] = await contentFingerprint(key, select, cwd, previous[key]);
         return;
       }
-      try {
-        const s = await stat(key);
-        out[key] = `${s.mtimeMs}:${s.size}`;
-      } catch {
-        out[key] = "missing";
-      }
+      out[key] = await fileFingerprint(key, previous[key]);
     }),
   );
   return out;
@@ -414,6 +409,38 @@ async function contentFingerprint(
     value = `${st}#${digest}`;
   }
   digests.set(memoKey, { stat: st, value });
+  return value;
+}
+
+/**
+ * `<mtime>:<size>#<digest of the bytes>` for a file, the bare stat for a
+ * directory (its entries are what changed, and they have their own sources).
+ *
+ * Tools that sync dotfiles rewrite config files they own on a timer with the
+ * same bytes — the fleet daemon does it to the router's config.json and Codex's
+ * config.toml about once a minute. With a bare stat, each of those writes
+ * rebuilt every running router's catalog and reconnected every server that
+ * failed last time, which for a server started through npx leaked a process
+ * per rebuild per session. As in contentFingerprint, an unchanged stat is never
+ * read, and a moved one compares by digest (see sameSource).
+ */
+async function fileFingerprint(path: string, previous: string | undefined): Promise<string> {
+  let s;
+  try {
+    s = await stat(path);
+  } catch {
+    return "missing";
+  }
+  const st = `${s.mtimeMs}:${s.size}`;
+  if (!s.isFile()) return st;
+  if (previous?.startsWith(`${st}#`)) return previous;
+  const memo = digests.get(path);
+  if (memo?.stat === st) return memo.value;
+  const text = await readText(path);
+  // Unreadable: the bare stat, which never equals a digest, so it reads as a change.
+  const value =
+    text === null ? st : `${st}#${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+  digests.set(path, { stat: st, value });
   return value;
 }
 

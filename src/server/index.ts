@@ -26,6 +26,8 @@ import { clamp, compactSchema, tokensOf } from "../util/compact.ts";
 import { runAutoAdopt } from "../cli/adopt.ts";
 import { runProjectAdopt } from "../workspace/project.ts";
 import { workspaceRoot } from "../workspace/root.ts";
+import { projectSkillsDir, sharedSkillsDir } from "../workspace/ownSkills.ts";
+import { updateSkillSources } from "../workspace/skillSources.ts";
 import { describeSpec, parseAddSpec, runAdd, type AddSpec } from "../cli/add.ts";
 import { planSet, runSet, type SetSpec } from "../cli/set.ts";
 import { ResultStore } from "./spill.ts";
@@ -491,6 +493,43 @@ export async function runSession(
     : null;
   // Never the reason the process stays up.
   watcher?.unref();
+
+  /**
+   * Keeps skills that came from a repository current. Each source is checked
+   * at most every skillUpdateHours, whichever session gets there first (the
+   * check takes a lock and records when it ran), so many open sessions cost
+   * one `git ls-remote` per repository per period. A changed skill is
+   * rewritten in place; the watch above then sees the new file.
+   */
+  const updateMs = Math.max(0, router.resolved.config.skillUpdateHours) * 3_600_000;
+  let updating = false;
+  const updateSkills = async () => {
+    if (updating) return;
+    updating = true;
+    try {
+      const dirs = [sharedSkillsDir(), await projectSkillsDir(router.resolved.cwd)].filter((d): d is string => !!d);
+      const changed: string[] = [];
+      for (const dir of dirs) {
+        for (const r of (await updateSkillSources(dir, { dueMs: updateMs }).catch(() => null)) ?? []) {
+          if (r.error) log(`skill update: ${r.label}: ${r.error}`);
+          changed.push(...r.added, ...r.updated);
+        }
+      }
+      if (changed.length) {
+        log(`skills updated from their repositories: ${changed.join(", ")}`);
+        pendingNotes.push(`Updated from their repositories: ${changed.map((n) => `skill:${n}`).join(", ")}.`);
+        await refreshAndAnnounce();
+      }
+    } finally {
+      updating = false;
+    }
+  };
+  if (updateMs) {
+    // Not at startup itself: the first moments of a session are the host
+    // listing tools, and a fetch then only competes with it.
+    setTimeout(() => void updateSkills(), 20_000).unref();
+    setInterval(() => void updateSkills(), Math.min(updateMs, 3_600_000)).unref();
+  }
 
   function drainNotes(): string[] {
     const notes = pendingNotes;
