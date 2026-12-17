@@ -1,10 +1,10 @@
-import { test, expect, describe, beforeAll, afterAll } from "bun:test";
+import { test, expect, describe, beforeAll, afterAll } from "vitest";
 import { mkdtemp, writeFile, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Router } from "../src/router.ts";
+import { fake } from "./support.ts";
 
-const FIXTURE = join(import.meta.dir, "fixtures", "fake-mcp-server.ts");
 
 let dir: string;
 let router: Router;
@@ -21,7 +21,7 @@ beforeAll(async () => {
     JSON.stringify({
       // No harness imports: the test must see exactly what it configured.
       import: [],
-      servers: { fake: { command: "bun", args: [FIXTURE] } },
+      servers: { fake: fake() },
       skillPaths: [join(dir, "skills")],
       selector: { mode: "off" },
     }),
@@ -43,10 +43,16 @@ describe("catalog", () => {
     const tools = router.catalog.capabilities.filter((c) => c.kind === "tool");
     expect(tools.map((t) => t.name).sort()).toEqual([
       "bloated_report",
+      "explode",
+      "export_rows",
       "list_backups",
+      "long_notes",
       "render_bar_chart",
       "restart_container",
+      "rows_and_image",
       "run_sql_query",
+      "structured_rows",
+      "wrapped_rows",
     ]);
   });
 

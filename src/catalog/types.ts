@@ -8,6 +8,12 @@ export type Capability = {
   name: string;
   /** Owning MCP server or plugin, when there is one. */
   server?: string;
+  /**
+   * For skills: whose it is. Project skills are hidden per repo (in that repo's
+   * settings.local.json), never in user settings, where the bare-name override
+   * would hide a same-named skill in every project.
+   */
+  origin?: "user" | "project" | "plugin";
   title?: string;
   description: string;
   keywords: string[];
@@ -36,7 +42,26 @@ export type Catalog = {
   errors: Record<string, string>;
 };
 
-export const CATALOG_VERSION = 4;
+/**
+ * Bump this whenever a bug could have persisted a *wrong* catalog.
+ *
+ * A cached catalog records the fingerprints of its own inputs, so one built
+ * from a stale server list is indistinguishable from a correct one: it is not
+ * stale, and every later process loads it and has no reason to rebuild. That is
+ * not self-healing — it survives restarts and outlives the process that caused
+ * it. Bumping the version is the only lever that reaches an already-written
+ * cache, because `loadCatalog` discards a mismatched one outright.
+ *
+ * 5: `refresh()` used to rebuild from the config resolved at startup, so any
+ *    server registered while a `serve` process was running was written out of
+ *    the catalog and then cached as current.
+ * 6: skills gained `origin`, and unapproved `.mcp.json` servers used to be
+ *    indexed (and launched) from any repo the router started in.
+ * 7: the skill folders grew: the router's own (`~/.autorouter`), `~/.agents`,
+ *    `~/.codex` and a repo's `.codex/skills`. A catalog cached before that does
+ *    not watch them, so a skill added to one stayed unseen until the TTL ran out.
+ */
+export const CATALOG_VERSION = 7;
 
 /** ~4 chars/token is close enough for a budget estimate. */
 export function estimateTokens(...parts: Array<string | unknown>): number {

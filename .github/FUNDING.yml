@@ -1,0 +1,3 @@
+# The repository's Sponsor button. The same Stripe Payment Link as the site's Donate
+# links (SITE.donate.url in site/lib/site.ts).
+custom: ["https://donate.stripe.com/14A8wO4Z32oMfG5f7I5J601"]

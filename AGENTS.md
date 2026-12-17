@@ -1,111 +1,51 @@
 ---
-description: Use Bun instead of Node.js, npm, pnpm, or vite.
+description: pnpm and Node. Vitest for tests, esbuild for the CLI bundle. No Bun.
 globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
 alwaysApply: false
 ---
 
-Default to using Bun instead of Node.js.
+pnpm is the package manager, Node the runtime. Bun is not used anywhere in this repo.
 
-- Use `bun <file>` instead of `node <file>` or `ts-node <file>`
-- Use `bun test` instead of `jest` or `vitest`
-- Use `bun build <file.html|file.ts|file.css>` instead of `webpack` or `esbuild`
-- Use `bun install` instead of `npm install` or `yarn install` or `pnpm install`
-- Use `bun run <script>` instead of `npm run <script>` or `yarn run <script>` or `pnpm run <script>`
-- Use `bunx <package> <command>` instead of `npx <package> <command>`
-- Bun automatically loads .env, so don't use dotenv.
+The repo is a pnpm workspace (`pnpm-workspace.yaml`) with one lockfile, `pnpm-lock.yaml`:
 
-## APIs
+- the root package is the published CLI, `autorouter-mcp` (`src/`, `test/`)
+- `site/` is the landing page (Next.js, served by a Cloudflare Worker), private
+- `infra/pulumi` is the Cloudflare account as code, private
 
-- `Bun.serve()` supports WebSockets, HTTPS, and routes. Don't use `express`.
-- `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
-- `Bun.redis` for Redis. Don't use `ioredis`.
-- `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- `WebSocket` is built-in. Don't use `ws`.
-- Prefer `Bun.file` over `node:fs`'s readFile/writeFile
-- Bun.$`ls` instead of execa.
+## Commands
+
+- `pnpm install` to install. Never `npm install`, `yarn` or `bun install`.
+- `pnpm run <script>`, or `pnpm --filter <package> run <script>` for `@autorouter/site` and `@autorouter/infra`
+- `pnpm dlx <package> <command>` instead of `npx` or `bunx`
+- `pnpm test` runs the CLI's tests; `pnpm -r test` runs the site's and the infrastructure's
+- `pnpm run typecheck`, and `pnpm run build` to bundle the CLI into `dist/cli.js`
+- `pnpm exec tsx <file.ts>` to run a TypeScript file
 
 ## Testing
 
-Use `bun test` to run tests.
+Vitest, in every package.
 
 ```ts#index.test.ts
-import { test, expect } from "bun:test";
+import { test, expect } from "vitest";
 
 test("hello world", () => {
   expect(1).toBe(1);
 });
 ```
 
-## Frontend
+Tests that need a child process launch it through `test/support.ts` (Node with tsx's loader).
 
-Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.
+## The published package
 
-Server:
+The root `package.json` is the published CLI's, and `scripts/build.mjs` (esbuild) bundles
+`src/cli.ts` with its dependencies into the one file that ships.
 
-```ts#index.ts
-import index from "./index.html"
+- Add a dependency to the package that uses it: `pnpm add <name> --filter <package>`. Nothing `site/` or `infra/pulumi` needs may go in the root `package.json`; CI fails if it does (`.github/scripts/check-package-contents.mjs`).
+- `src/` runs on Node 18 and later. Use Node's own modules (`node:fs`, `node:child_process`) through `src/util/fs.ts` and `src/util/proc.ts`; no `Bun.*` globals.
+- After changing the build, run the tests against the bundle: `AUTOROUTER_TEST_CLI=dist/cli.js pnpm exec vitest run test/serve.test.ts test/roots.test.ts`.
 
-Bun.serve({
-  routes: {
-    "/": index,
-    "/api/users/:id": {
-      GET: (req) => {
-        return new Response(JSON.stringify({ id: req.params.id }));
-      },
-    },
-  },
-  // optional websocket support
-  websocket: {
-    open: (ws) => {
-      ws.send("Hello, world!");
-    },
-    message: (ws, message) => {
-      ws.send(message);
-    },
-    close: (ws) => {
-      // handle close
-    }
-  },
-  development: {
-    hmr: true,
-    console: true,
-  }
-})
-```
+## The site
 
-HTML files can import .tsx, .jsx or .js files directly and Bun's bundler will transpile & bundle automatically. `<link>` tags can point to stylesheets and Bun's CSS bundler will bundle.
-
-```html#index.html
-<html>
-  <body>
-    <h1>Hello, world!</h1>
-    <script type="module" src="./frontend.tsx"></script>
-  </body>
-</html>
-```
-
-With the following `frontend.tsx`:
-
-```tsx#frontend.tsx
-import React from "react";
-import { createRoot } from "react-dom/client";
-
-// import .css files directly and it works
-import './index.css';
-
-const root = createRoot(document.body);
-
-export default function Frontend() {
-  return <h1>Hello, world!</h1>;
-}
-
-root.render(<Frontend />);
-```
-
-Then, run index.ts
-
-```sh
-bun --hot ./index.ts
-```
-
-For more information, read the Bun API docs in `node_modules/bun-types/docs/**.mdx`.
+`site/` is a Next.js app exported as static files (`output: "export"`); `site/worker` serves
+them. Use `pnpm --filter @autorouter/site dev`, `build`, `preview` and `test`. Its script for
+shipping is `pnpm --filter @autorouter/site run deploy` (`pnpm deploy` is a different, built-in command).

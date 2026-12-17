@@ -1,0 +1,6 @@
+encryptionsalt: v1:lOjQpmC9oJY=:v1:EPBdLDfiylMO92jQ:PoqP1YmIAlli2vaxVzaxXDxQAWyEXg==
+config:
+  autorouter:cloudflareAccountId:
+    secure: v1:LH5VA9tMwyGETxsm:MHUJqt48LytggUJsUTUuKpZJk/nOyY6qL8r0/7ka1bQXxeUeK9h0Tc+4GKghb8T6
+  autorouter:cloudflareZoneId:
+    secure: v1:Fls37Lqf3ldf+tn9:eRPseGVl/dI7mTUIOhnw9vwfWg7J3CSnAhfTWFEiFa5U6hy1jnUdklHdkZFBZROd

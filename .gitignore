@@ -1,4 +1,4 @@
-# dependencies (bun install)
+# dependencies (pnpm install)
 node_modules
 
 # output
@@ -38,3 +38,10 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # npm pack output
 *.tgz
+
+# wrangler's local state (site/)
+.wrangler
+
+# Next.js (site/)
+.next
+next-env.d.ts

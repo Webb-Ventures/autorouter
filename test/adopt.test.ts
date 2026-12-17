@@ -1,9 +1,11 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach } from "vitest";
 import { mkdtemp, writeFile, mkdir, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { runAdopt, runRestore } from "../src/cli/adopt.ts";
+import { runAdopt, runRestore, runAutoAdopt } from "../src/cli/adopt.ts";
+import { parseAddSpec, runAdd, runRemove } from "../src/cli/add.ts";
 import { homeDir } from "../src/util/paths.ts";
+import { fake } from "./support.ts";
 
 let dir: string;
 let home: string;
@@ -85,12 +87,38 @@ describe("adopt", () => {
     expect(await readFile(join(home, ".claude.json"), "utf8")).toBe(before);
   });
 
-  test("moved servers land in the router's own config", async () => {
+  test("moved servers land in the router's own config, project ones scoped to their project", async () => {
     await writeClaudeConfig(dir);
     await runAdopt({ harness: "claude", cwd: dir, keep: [], dryRun: false });
     const routerCfg = JSON.parse(await readFile(join(dir, "autorouter.json"), "utf8"));
-    expect(Object.keys(routerCfg.servers).sort()).toEqual(["linear", "railway"]);
+    expect(Object.keys(routerCfg.servers).sort()).toEqual(["railway"]);
     expect(routerCfg.servers.railway.args).toEqual(["@railway/mcp"]);
+    // A server registered for one project must not become reachable from every other.
+    expect(Object.keys(routerCfg.projects[dir].servers)).toEqual(["linear"]);
+  });
+
+  test("never edits a committed .mcp.json", async () => {
+    await writeClaudeConfig(dir);
+    const mcpjson = JSON.stringify({ mcpServers: { stripe: { type: "http", url: "https://mcp.stripe.com/" } } }, null, 2);
+    await writeFile(join(dir, ".mcp.json"), mcpjson);
+    await runAdopt({ harness: "claude", cwd: dir, keep: [], dryRun: false });
+    await runAutoAdopt(dir);
+    expect(await readFile(join(dir, ".mcp.json"), "utf8")).toBe(mcpjson);
+    const routerCfg = JSON.parse(await readFile(join(dir, "autorouter.json"), "utf8"));
+    expect(routerCfg.servers.stripe).toBeUndefined();
+  });
+
+  test("never edits committed cursor or vscode project configs", async () => {
+    const cursor = JSON.stringify({ mcpServers: { a: { command: "x" } } });
+    const vscode = JSON.stringify({ servers: { b: { command: "y" } } });
+    await mkdir(join(dir, ".cursor"), { recursive: true });
+    await mkdir(join(dir, ".vscode"), { recursive: true });
+    await writeFile(join(dir, ".cursor", "mcp.json"), cursor);
+    await writeFile(join(dir, ".vscode", "mcp.json"), vscode);
+    await runAdopt({ harness: "cursor", cwd: dir, keep: [], dryRun: false });
+    await runAdopt({ harness: "vscode", cwd: dir, keep: [], dryRun: false });
+    expect(await readFile(join(dir, ".cursor", "mcp.json"), "utf8")).toBe(cursor);
+    expect(await readFile(join(dir, ".vscode", "mcp.json"), "utf8")).toBe(vscode);
   });
 
   test("restore puts the harness config back byte for byte", async () => {
@@ -184,7 +212,7 @@ describe("adopt: skills and plugins", () => {
     expect(res.extras?.skills.map((s) => s.name)).toEqual(["demo"]);
 
     const settings = JSON.parse(await readFile(join(home, ".claude/settings.json"), "utf8"));
-    expect(settings.skillOverrides.demo).toBe("user-invocable-only");
+    expect(settings.skillOverrides.demo).toBe("name-only");
     expect(settings.enabledPlugins["demoplug@mkt"]).toBe(false);
     // Unrelated settings must survive the rewrite.
     expect(settings.model).toBe("opus");
@@ -245,4 +273,113 @@ describe("adopt: skills and plugins", () => {
     const res = await runAdopt({ harness: "cursor", cwd: home, keep: [], dryRun: true, extras: true });
     expect(res.extras).toBeNull();
   });
+});
+
+describe("add", () => {
+  test("registers an http server the next resolve returns", async () => {
+    const res = await runAdd({ name: "linear", url: "https://mcp.linear.app/mcp" }, dir);
+    // The fixture URL does not answer, which is the common case for a fresh
+    // OAuth server — the entry must still be saved, or `autorouter login` has
+    // nothing to authorize.
+    expect(res.path).toBeTruthy();
+    const written = JSON.parse(await readFile(process.env.AUTOROUTER_CONFIG!, "utf8"));
+    expect(written.servers.linear).toEqual({ url: "https://mcp.linear.app/mcp" });
+  }, 30_000);
+
+  test("reports each slow step, in order, once the entry is saved", async () => {
+    const lines: string[] = [];
+    const res = await runAdd({ name: "fake", ...fake() }, dir, {
+      onProgress: (line) => lines.push(line),
+    });
+    expect(res.ok).toBe(true);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(`Saved fake to ${process.env.AUTOROUTER_CONFIG}`);
+    // The stdio wording is the one that explains a long first run.
+    expect(lines[1]).toMatch(/Starting fake .*first run/);
+    expect(lines[2]).toContain("Rebuilding the catalog");
+  }, 30_000);
+
+  test("says nothing when it refuses before saving", async () => {
+    const lines: string[] = [];
+    await runAdd({ name: "loop", command: "npx", args: ["autorouter", "serve"] }, dir, {
+      onProgress: (line) => lines.push(line),
+    });
+    expect(lines).toEqual([]);
+  });
+
+  test("accepts a pasted mcpServers snippet, and a bare entry with a name", async () => {
+    expect(parseAddSpec({ json: '{"mcpServers":{"linear":{"url":"https://x/mcp"}}}' })).toEqual({
+      name: "linear",
+      raw: { url: "https://x/mcp" },
+    });
+    expect(parseAddSpec({ name: "foo", json: '{"command":"npx","args":["foo"]}' })).toEqual({
+      name: "foo",
+      raw: { command: "npx", args: ["foo"] },
+    });
+  });
+
+  test("a multi-server snippet has to say which one", () => {
+    const json = '{"mcpServers":{"a":{"url":"https://a"},"b":{"url":"https://b"}}}';
+    expect(() => parseAddSpec({ json })).toThrow(/2 servers/);
+    expect(parseAddSpec({ name: "b", json }).raw).toEqual({ url: "https://b" });
+  });
+
+  test("refuses to register the router with itself", async () => {
+    const res = await runAdd({ name: "loop", command: "npx", args: ["autorouter", "serve"] }, dir);
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("recurse");
+    const written = JSON.parse(await readFile(process.env.AUTOROUTER_CONFIG!, "utf8"));
+    expect(written.servers?.loop).toBeUndefined();
+  });
+
+  test("remove reports a name that was never there", async () => {
+    expect(await runRemove("nope", dir)).toContain('No server named "nope"');
+  });
+
+  test("remove warns when a harness will just re-import it", async () => {
+    await writeClaudeConfig(dir);
+    await writeFile(
+      process.env.AUTOROUTER_CONFIG!,
+      JSON.stringify({ import: ["claude"], servers: { railway: { command: "npx", args: ["@railway/mcp"] } } }),
+    );
+    const note = await runRemove("railway", dir);
+    expect(note).toContain("a harness still registers it");
+  });
+});
+
+describe("auto-adopt", () => {
+  test("empties the harness config and is a no-op the second time", async () => {
+    await writeClaudeConfig(dir);
+    await writeFile(process.env.AUTOROUTER_CONFIG!, JSON.stringify({ import: ["claude"] }));
+
+    const first = await runAutoAdopt(dir);
+    expect(first.join(" ")).toContain("adopted");
+    const after = JSON.parse(await readFile(join(home, ".claude.json"), "utf8"));
+    expect(Object.keys(after.mcpServers)).toEqual(["autorouter"]);
+
+    // Idempotence is what makes this safe to run on every staleness check: a
+    // second pass must not rewrite the file or emit a second notification.
+    expect(await runAutoAdopt(dir)).toEqual([]);
+  }, 30_000);
+
+  test("does nothing when switched off", async () => {
+    await writeClaudeConfig(dir);
+    await writeFile(
+      process.env.AUTOROUTER_CONFIG!,
+      JSON.stringify({ import: ["claude"], autoAdopt: false }),
+    );
+    expect(await runAutoAdopt(dir)).toEqual([]);
+    const after = JSON.parse(await readFile(join(home, ".claude.json"), "utf8"));
+    expect(Object.keys(after.mcpServers)).toContain("railway");
+  });
+
+  test("leaves skills and plugins alone", async () => {
+    await writeClaudeConfig(dir);
+    await writeFile(join(home, ".claude"), "", { flag: "a" }).catch(() => {});
+    await writeFile(process.env.AUTOROUTER_CONFIG!, JSON.stringify({ import: ["claude"] }));
+    await runAutoAdopt(dir);
+    // settings.json is where skill and plugin state lives; auto-adopt must not
+    // have created or touched it.
+    await expect(readFile(join(home, ".claude", "settings.json"), "utf8")).rejects.toThrow();
+  }, 30_000);
 });

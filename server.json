@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.webb-ventures/autorouter",
+  "name": "io.github.Webb-Ventures/autorouter",
   "title": "autorouter",
   "description": "An MCP capability router: one search tool instead of every server's tool schema.",
   "version": "0.1.0",
@@ -25,7 +25,7 @@
         },
         {
           "name": "AUTOROUTER_IMPORT",
-          "description": "Comma-separated harness configs to import: claude, codex, cursor, vscode, plugins.",
+          "description": "Comma-separated harness configs to import: claude, codex, cursor, vscode, antigravity, plugins.",
           "isRequired": false
         },
         {

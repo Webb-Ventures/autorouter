@@ -1,5 +1,5 @@
-import { test, expect, describe } from "bun:test";
-import { tokenize } from "../src/index/tokenize.ts";
+import { test, expect, describe } from "vitest";
+import { tokenize, stem } from "../src/index/tokenize.ts";
 import { Bm25Index } from "../src/index/bm25.ts";
 import { parseFrontmatter, keywordsFrom } from "../src/catalog/frontmatter.ts";
 import { matchesPattern, estimateTokens } from "../src/catalog/types.ts";
@@ -35,7 +35,7 @@ function cap(id: string, name: string, description: string, keywords: string[]):
 
 describe("tokenize", () => {
   test("splits snake_case and camelCase into words", () => {
-    expect(tokenize("execute_sql")).toContain("execute");
+    expect(tokenize("execute_sql")).toContain(stem("execute"));
     expect(tokenize("execute_sql")).toContain("sql");
     expect(tokenize("listDashboards")).toContain("list");
     expect(tokenize("listDashboards")).toContain("dashboard");
@@ -173,6 +173,11 @@ describe("server config normalization", () => {
     const self = normalizeServer("autorouter", { command: "bun", args: ["/x/autorouter/src/cli.ts"] }, "claude")!;
     expect(isSelfReference(self)).toBe(true);
   });
+
+  test("recognizes the relay init writes as the router too", () => {
+    const relay = normalizeServer("autorouter", { command: "/home/u/.autorouter/bin/autorouter-relay" }, "claude")!;
+    expect(isSelfReference(relay)).toBe(true);
+  });
 });
 
 describe("dedupe", () => {
@@ -194,6 +199,53 @@ describe("dedupe", () => {
     ]);
     expect(out).toHaveLength(2);
     expect(out[1]!.name).toBe("db-2");
+  });
+
+  test("keeps two accounts on one remote server, added under two names", () => {
+    const url = { url: "https://mcp.linear.app/mcp" };
+    const out = dedupeServers([
+      normalizeServer("linear", url, "claude")!,
+      normalizeServer("linear", url, "config")!,
+      normalizeServer("linear-wv", url, "config")!,
+    ]);
+    expect(out.map((e) => e.name)).toEqual(["linear", "linear-wv"]);
+    expect(out[0]!.origin).toBe("claude+config");
+    expect(out[1]!.origin).toBe("config");
+  });
+
+  test("a second name in another harness joins the copy that shares it", () => {
+    const url = { url: "https://mcp.linear.app/mcp" };
+    const out = dedupeServers([
+      normalizeServer("linear", url, "config")!,
+      normalizeServer("linear-wv", url, "config")!,
+      normalizeServer("linear-wv", url, "claude:mcp.json")!,
+    ]);
+    expect(out.map((e) => [e.name, e.origin])).toEqual([
+      ["linear", "config"],
+      ["linear-wv", "config+claude:mcp.json"],
+    ]);
+  });
+
+  test("keeps two copies of one local server, added under two names", () => {
+    const local = { command: "npx", args: ["-y", "@acme/mcp"] };
+    const out = dedupeServers([
+      normalizeServer("acme", local, "claude")!,
+      normalizeServer("acme", local, "config")!,
+      normalizeServer("acme-work", local, "config")!,
+    ]);
+    expect(out.map((e) => [e.name, e.transport, e.origin])).toEqual([
+      ["acme", "stdio", "claude+config"],
+      ["acme-work", "stdio", "config"],
+    ]);
+  });
+
+  test("keeps the same local server shipped by two plugins", () => {
+    const local = { command: "npx", args: ["-y", "@acme/mcp"] };
+    const out = dedupeServers([
+      normalizeServer("one:acme", local, "plugins")!,
+      normalizeServer("two:acme", local, "plugins")!,
+    ]);
+    expect(out.map((e) => e.name)).toEqual(["one:acme", "two:acme"]);
   });
 
   test("drops self-references and disabled entries", () => {
@@ -366,9 +418,10 @@ describe("schema compaction", () => {
 describe("prompt list stays cheap", () => {
   test("clamps descriptions written for humans", () => {
     const long = "A skill that does something. " + "Extra detail for a reader. ".repeat(30);
-    const [prompt] = promptList([
-      { id: "skill:x", kind: "skill", name: "x", description: long, keywords: [], approxTokens: 1 },
-    ] as any).filter((p) => p.name === "x");
+    const [prompt] = promptList(
+      [{ id: "skill:x", kind: "skill", name: "x", description: long, keywords: [], approxTokens: 1 }] as any,
+      "all",
+    ).filter((p) => p.name === "x");
     expect(prompt!.description!.length).toBeLessThan(200);
     expect(prompt!.description).toContain("A skill that does something");
   });

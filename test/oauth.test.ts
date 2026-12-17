@@ -1,5 +1,7 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, stat, readFile } from "node:fs/promises";
+import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, stat, readFile, readdir, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,10 +15,12 @@ import {
   readAuth,
   setClientInformation,
   writeAuth,
+  recordScopeChallenge,
+  clearScopeChallenge,
 } from "../src/config/oauth.ts";
 import { normalizeServer } from "../src/config/adapters/shared.ts";
-import { chooseScopes, summarizeScopes } from "../src/cli/login.ts";
-import { isReadOnlyScope } from "../src/config/scopes.ts";
+import { chooseScopes, probeOAuth, runLogin, summarizeScopes, usesNoOAuth } from "../src/cli/login.ts";
+import { isReadOnlyScope, readOnlyScopes, requestableScopes } from "../src/config/scopes.ts";
 
 let home: string;
 const prevHome = process.env.AUTOROUTER_HOME;
@@ -55,14 +59,14 @@ describe("oauth token store", () => {
     // write could silently widen permissions on a bearer token.
     await writeAuth("linear", { codeVerifier: "v" });
     await writeAuth("linear", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const files = await Bun.$`ls ${oauthDir()}`.text();
+    const files = (await readdir(oauthDir())).join("\n");
     const path = join(oauthDir(), files.trim().split("\n")[0]!);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   test("sanitises namespaced server names into one path segment", async () => {
     await writeAuth("plugin:datadog:mcp", { tokens: { access_token: "t", token_type: "Bearer" } });
-    const listing = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const listing = ((await readdir(oauthDir())).join("\n")).trim();
     expect(listing).not.toContain("/");
     expect(await hasAuth("plugin:datadog:mcp")).toBe(true);
   });
@@ -108,9 +112,142 @@ describe("oauth token store", () => {
 
   test("readAuth tolerates a corrupt file instead of throwing", async () => {
     await writeAuth("datadog", { codeVerifier: "v" });
-    const files = (await Bun.$`ls ${oauthDir()}`.text()).trim();
-    await Bun.write(join(oauthDir(), files), "{ not json");
+    const files = ((await readdir(oauthDir())).join("\n")).trim();
+    await writeFile(join(oauthDir(), files), "{ not json");
     expect(await readAuth("datadog")).toEqual({});
+  });
+});
+
+describe("a server with no OAuth", () => {
+  type Extra = (path: string, origin: string) => Response | undefined;
+  const servers: Server[] = [];
+  const stopAll = () => {
+    for (const s of servers.splice(0)) {
+      s.closeAllConnections();
+      s.close();
+    }
+  };
+  afterEach(stopAll);
+
+  /** Answers `initialize` with no credentials and 404s everything else, as Workspace MCP's legacy mode does. */
+  async function plain(extra?: Extra) {
+    const seen: string[] = [];
+    const server = createServer(async (req, res) => {
+      const origin = `http://${req.headers.host}`;
+      const { pathname } = new URL(req.url ?? "/", origin);
+      seen.push(`${req.method} ${pathname}`);
+      req.resume();
+      const answer =
+        extra?.(pathname, origin) ??
+        (pathname === "/mcp" && req.method === "POST"
+          ? Response.json({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "plain", version: "0" } },
+            })
+          : new Response("not found", { status: 404 }));
+      res.writeHead(answer.status, Object.fromEntries(answer.headers));
+      res.end(Buffer.from(await answer.arrayBuffer()));
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    const entry = normalizeServer("plain", { url }, "config") as Extract<
+      NonNullable<ReturnType<typeof normalizeServer>>,
+      { transport: "http" }
+    >;
+    return { url, entry, seen };
+  }
+
+  async function login(raw: Record<string, unknown>, opts: { force?: boolean } = {}) {
+    const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
+    await writeFile(join(cwd, ".autorouter.json"), JSON.stringify({ import: [], servers: { plain: raw } }));
+    const prevCfg = process.env.AUTOROUTER_CONFIG;
+    delete process.env.AUTOROUTER_CONFIG;
+    try {
+      return await runLogin({ server: "plain", cwd, ...opts });
+    } finally {
+      if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  test("login says there is nothing to log in to, instead of asking for an OAuth app", async () => {
+    const { url } = await plain();
+    const result = await login({ url });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).not.toContain("dynamic client registration");
+    expect(result.message).not.toContain('"oauth" block');
+    // Nothing was granted, so the automatic reindex must not fire.
+    expect(result.authorized).toBeFalsy();
+  });
+
+  test("a configured client does not send the browser to an /authorize that is not there", async () => {
+    const { url } = await plain();
+    const result = await login({ url, oauth: { clientId: "abc.apps.example" } });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("does not use OAuth");
+    expect(result.message).toContain('The "oauth" block on plain in the config is not used');
+  });
+
+  test("a server that wants a grant is not mistaken for one", async () => {
+    const { entry, seen } = await plain((path) =>
+      path === "/mcp" ? new Response("unauthorized", { status: 401 }) : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+    // The 401 settles it; discovery is left to the real flow.
+    expect(seen).toEqual(["POST /mcp"]);
+  });
+
+  test("published authorization metadata means there is something to log in to", async () => {
+    const { entry } = await plain((path, origin) =>
+      path === "/.well-known/oauth-authorization-server"
+        ? Response.json({
+            issuer: origin,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            response_types_supported: ["code"],
+          })
+        : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+  });
+
+  test("so does an /authorize endpoint with no metadata in front of it", async () => {
+    const { entry } = await plain((path) =>
+      path === "/authorize" ? new Response("missing client_id", { status: 400 }) : undefined,
+    );
+    expect(await usesNoOAuth(entry)).toBe(false);
+  });
+
+  test("an unreachable server is neither: it is unreachable", async () => {
+    const { entry } = await plain();
+    stopAll();
+    expect(await usesNoOAuth(entry)).toBe(false);
+    expect(await probeOAuth(entry)).toEqual({ unreachable: expect.any(String) });
+  });
+
+  test("a slow server is left for the normal flow, not called unreachable", async () => {
+    const { entry } = await plain();
+    const slow = (async () => {
+      throw Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+    }) as unknown as typeof fetch;
+    expect(await probeOAuth(entry, slow)).toBe("some");
+  });
+
+  /**
+   * A plugin that ships its address as a placeholder until its setup runs
+   * (Datadog's is `https://not-setup/v1/mcp`). The old answer was to go and
+   * register an OAuth app, which nothing about the situation called for.
+   */
+  test("login on a host that does not exist says so, and keeps the grant --force would replace", async () => {
+    await writeAuth("plain", { tokens: { access_token: "kept", token_type: "Bearer" } });
+    const result = await login({ url: "https://not-setup/v1/mcp" }, { force: true });
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("could not reach https://not-setup/v1/mcp");
+    expect(result.message).not.toContain("dynamic client registration");
+    expect((await readAuth("plain")).tokens?.access_token).toBe("kept");
   });
 });
 
@@ -118,7 +255,7 @@ describe("autorouter login", () => {
   test("rejects an unknown server by name, listing the real ones", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { real: { url: "https://example.com/mcp" } } }),
     );
@@ -134,19 +271,20 @@ describe("autorouter login", () => {
     }
   });
 
-  test("refuses stdio servers, where OAuth does not apply", async () => {
+  test("refuses OAuth-only flags on a stdio server instead of ignoring them", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { local: { command: "echo", args: ["hi"] } } }),
     );
     const prevCfg = process.env.AUTOROUTER_CONFIG;
     delete process.env.AUTOROUTER_CONFIG;
     try {
-      const result = await runLogin({ server: "local", cwd });
+      const result = await runLogin({ server: "local", cwd, readOnly: true });
       expect(result.ok).toBe(false);
       expect(result.message).toContain("stdio");
+      expect(result.message).toContain("--read-only");
     } finally {
       if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
       await rm(cwd, { recursive: true, force: true });
@@ -156,7 +294,7 @@ describe("autorouter login", () => {
   test("does not clobber an existing grant without --force", async () => {
     const { runLogin } = await import("../src/cli/login.ts");
     const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
-    await Bun.write(
+    await writeFile(
       join(cwd, ".autorouter.json"),
       JSON.stringify({ import: [], servers: { remote: { url: "https://example.com/mcp" } } }),
     );
@@ -168,6 +306,40 @@ describe("autorouter login", () => {
       expect(result.ok).toBe(true);
       expect(result.message).toContain("--force");
       expect(await hasAuth("remote")).toBe(true);
+      // Nothing changed, so the automatic reindex must not fire.
+      expect(result.authorized).toBeFalsy();
+    } finally {
+      if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("only a call that stores a new grant reports `authorized`", async () => {
+    // `ok` is true for --list-scopes and for a server that already had a grant.
+    // The reindex keys off `authorized` instead, because neither of those
+    // changes what the router can reach and a reindex is not free.
+    const { runLogin } = await import("../src/cli/login.ts");
+    const cwd = await mkdtemp(join(tmpdir(), "autorouter-cwd-"));
+    await writeFile(
+      join(cwd, ".autorouter.json"),
+      JSON.stringify({
+        import: [],
+        servers: { remote: { url: "https://example.com/mcp" }, local: { command: "echo", args: ["hi"] } },
+      }),
+    );
+    await writeAuth("remote", { tokens: { access_token: "t", token_type: "Bearer" } });
+    const prevCfg = process.env.AUTOROUTER_CONFIG;
+    delete process.env.AUTOROUTER_CONFIG;
+    try {
+      for (const opts of [
+        { server: "nope", cwd }, // unknown server
+        { server: "local", cwd }, // stdio, OAuth does not apply
+        { server: "remote", cwd }, // already granted
+        { server: "remote", cwd, device: true, manual: true }, // conflicting flags
+      ]) {
+        const result = await runLogin(opts);
+        expect(result.authorized).toBeFalsy();
+      }
     } finally {
       if (prevCfg !== undefined) process.env.AUTOROUTER_CONFIG = prevCfg;
       await rm(cwd, { recursive: true, force: true });
@@ -176,14 +348,16 @@ describe("autorouter login", () => {
 });
 
 describe("oauth: state, discovery and pre-registered clients", () => {
-  test("issues a fresh CSRF state each time and persists it", async () => {
+  test("issues a fresh CSRF state each time, and keeps it out of the shared file", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
     const a = await provider.state!();
-    expect((await readAuth("datadog")).state).toBe(a);
+    expect(provider.pendingState).toBe(a);
     const b = await provider.state!();
     // A reused state would let a callback from an abandoned attempt validate.
     expect(b).not.toBe(a);
-    expect((await readAuth("datadog")).state).toBe(b);
+    expect(provider.pendingState).toBe(b);
+    // Every router on the machine reads and writes that file.
+    expect(await readAuth("datadog")).toEqual({});
   });
 
   test("caches and returns discovery state", async () => {
@@ -206,12 +380,16 @@ describe("oauth: state, discovery and pre-registered clients", () => {
 
   test("invalidateCredentials('verifier') drops the state with it", async () => {
     const provider = new FileTokenStore("datadog", 33418, () => {});
+    // What a version that still wrote them to the file left behind.
+    await writeAuth("datadog", { codeVerifier: "old", state: "old" });
     await provider.saveCodeVerifier("v");
     await provider.state!();
     await provider.invalidateCredentials("verifier");
     const stored = await readAuth("datadog");
     expect(stored.codeVerifier).toBeUndefined();
     expect(stored.state).toBeUndefined();
+    expect(provider.pendingState).toBeUndefined();
+    await expect(provider.codeVerifier()).rejects.toThrow(/autorouter login datadog/);
   });
 
   test("invalidateCredentials keeps the file at 0600", async () => {
@@ -220,7 +398,7 @@ describe("oauth: state, discovery and pre-registered clients", () => {
       clientInformation: { client_id: "cid" } as any,
     });
     await new FileTokenStore("datadog", 33418, () => {}).invalidateCredentials("tokens");
-    const file = (await Bun.$`ls ${oauthDir()}`.text()).trim();
+    const file = ((await readdir(oauthDir())).join("\n")).trim();
     expect((await stat(join(oauthDir(), file))).mode & 0o777).toBe(0o600);
   });
 
@@ -344,6 +522,44 @@ describe("scope selection", () => {
     "database:read", "database:write", "storage:read", "storage:write",
   ];
 
+  test("the resource's own scopes win over the authorization server's superset", () => {
+    // Regression: the union of both documents sent Supabase four scopes its MCP
+    // resource does not accept (analytics_config:read, auth:read, domains:read,
+    // rest:read), and the authorize request came back
+    // "scope.8: Invalid option" rather than opening a browser.
+    const resource = ["organizations:read", "projects:read", "database:write"];
+    const authServer = [...resource, "auth:read", "domains:read", "rest:write"];
+    expect(requestableScopes(resource, authServer)).toEqual(resource);
+    expect(chooseScopes(requestableScopes(resource, authServer), { readOnly: true }))
+      .toEqual({ scope: "organizations:read projects:read" });
+  });
+
+  test("falls back to the authorization server when the resource lists none", () => {
+    // Datadog: the one required scope lives only on the authorization server,
+    // and a grant issued without it is unusable.
+    expect(requestableScopes([], ["mcp_all"])).toEqual(["mcp_all"]);
+    expect(requestableScopes(undefined, ["mcp_all"])).toEqual(["mcp_all"]);
+    expect(requestableScopes(undefined, undefined)).toEqual([]);
+  });
+
+  test("--all-scopes overrides the narrowing a previous grant carried", () => {
+    // The escape hatch from the dead end below: a read-only grant against a
+    // server that exposes write tools cannot be widened by refreshing, and
+    // `login --force` alone replays `previous` and re-issues the same narrow
+    // grant. Without this flag there is no way out that does not involve
+    // retyping all 13 scope names.
+    const previous = "organizations:read projects:read";
+    expect(chooseScopes(SUPABASE, { allScopes: true, previous })).toEqual({
+      scope: SUPABASE.join(" "),
+    });
+  });
+
+  test("contradictory scope flags are refused rather than silently ranked", () => {
+    const bad = chooseScopes(SUPABASE, { allScopes: true, readOnly: true });
+    expect(bad).toHaveProperty("error");
+    expect((bad as { error: string }).error).toContain("pick one");
+  });
+
   test("classifies read and write scopes", () => {
     expect(isReadOnlyScope("database:read")).toBe(true);
     expect(isReadOnlyScope("database:write")).toBe(false);
@@ -353,6 +569,98 @@ describe("scope selection", () => {
     // read-only just because the word "write" is absent.
     expect(isReadOnlyScope("mcp_all")).toBe(false);
     expect(isReadOnlyScope("mcp_read")).toBe(true);
+  });
+
+  // Verbatim from https://gmailmcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1
+  const G = "https://www.googleapis.com/auth/";
+  const GMAIL_READ = [
+    `${G}gmail.drafts.readonly`,
+    `${G}gmail.labels.readonly`,
+    `${G}gmail.messages.readonly`,
+    `${G}gmail.metadata`,
+    `${G}gmail.readonly`,
+    `${G}gmail.settings.filters.readonly`,
+  ];
+  const GMAIL_WRITE = [
+    "https://mail.google.com/",
+    `${G}gmail.compose`,
+    `${G}gmail.drafts`,
+    `${G}gmail.drafts.create`,
+    `${G}gmail.labels`,
+    `${G}gmail.labels.create`,
+    `${G}gmail.messages`,
+    `${G}gmail.messages.delete`,
+    `${G}gmail.messages.modify`,
+    `${G}gmail.modify`,
+    `${G}gmail.send`,
+    `${G}gmail.send.self`,
+    `${G}gmail.settings.basic`,
+    `${G}gmail.settings.filters`,
+  ];
+  const GMAIL = [...GMAIL_WRITE, ...GMAIL_READ].sort();
+
+  test("Google scopes are read-only only when they say so", () => {
+    // Regression: none of these carries a word like "write", so 15 of Gmail's
+    // 20 scopes were labelled read — the full-mailbox scope among them — and
+    // --read-only would have granted permanent delete while looking restricted.
+    expect(GMAIL).toHaveLength(20);
+    for (const s of GMAIL_WRITE) expect([s, isReadOnlyScope(s)]).toEqual([s, false]);
+    for (const s of GMAIL_READ) expect([s, isReadOnlyScope(s)]).toEqual([s, true]);
+    expect(readOnlyScopes(GMAIL)).toEqual(GMAIL_READ);
+    expect(chooseScopes(GMAIL, { readOnly: true })).toEqual({ scope: GMAIL_READ.join(" ") });
+    expect(summarizeScopes(`https://mail.google.com/ ${G}gmail.readonly`)).not.toContain("read-only)");
+
+    // The suffix is Google's convention, so it holds across products, and it
+    // outranks a product name that happens to contain a mutating word.
+    expect(isReadOnlyScope(`${G}calendar.readonly`)).toBe(true);
+    expect(isReadOnlyScope(`${G}calendar`)).toBe(false);
+    expect(isReadOnlyScope(`${G}drive`)).toBe(false);
+    expect(isReadOnlyScope(`${G}drive.metadata`)).toBe(false); // edits metadata, unlike gmail.metadata
+    expect(isReadOnlyScope(`${G}drive.metadata.readonly`)).toBe(true);
+    expect(isReadOnlyScope(`${G}admin.directory.user.readonly`)).toBe(true);
+    expect(isReadOnlyScope(`${G}admin.directory.user`)).toBe(false);
+    expect(isReadOnlyScope(`${G}cloud-platform`)).toBe(false);
+    expect(isReadOnlyScope(`${G}cloud-platform.read-only`)).toBe(true);
+    expect(isReadOnlyScope(`${G}devstorage.read_only`)).toBe(true);
+    expect(isReadOnlyScope(`${G}devstorage.read_write`)).toBe(false);
+    expect(isReadOnlyScope(`${G}logging.read`)).toBe(true);
+    // "readonly" has to be the suffix, not just somewhere in the name.
+    expect(isReadOnlyScope(`${G}gmail.readonly.extended`)).toBe(false);
+    expect(isReadOnlyScope(`${G}gmailreadonly`)).toBe(false);
+
+    // Sign-in scopes identify the user and touch nothing.
+    for (const s of ["openid", "email", "profile", `${G}userinfo.email`, `${G}userinfo.profile`]) {
+      expect([s, isReadOnlyScope(s)]).toEqual([s, true]);
+    }
+  });
+
+  test("a URL scope with no read-only marker counts as write", () => {
+    // Bare product URLs are the widest grants a provider has.
+    expect(isReadOnlyScope("https://mail.google.com/")).toBe(false);
+    expect(isReadOnlyScope("https://www.google.com/m8/feeds")).toBe(false);
+    expect(isReadOnlyScope("https://graph.microsoft.com/.default")).toBe(false);
+    expect(isReadOnlyScope("api://0f1e2d3c/access_as_user")).toBe(false);
+    // A marker in the path counts; one in the host does not.
+    expect(isReadOnlyScope("https://graph.microsoft.com/Mail.Read")).toBe(true);
+    expect(isReadOnlyScope("https://graph.microsoft.com/Mail.ReadWrite")).toBe(false);
+    expect(isReadOnlyScope("https://graph.microsoft.com/Mail.Send")).toBe(false);
+    expect(isReadOnlyScope("https://api.example.com/auth/items.readonly")).toBe(true);
+    expect(isReadOnlyScope("https://read.example.com/everything")).toBe(false);
+    expect(isReadOnlyScope("https://readonly.example.com/")).toBe(false);
+    // A marker does not rescue a scope that also names a mutation.
+    expect(isReadOnlyScope("https://api.example.com/read/write")).toBe(false);
+    // Only googleapis.com/auth/ gets Google's rule; a lookalike host does not.
+    expect(isReadOnlyScope("https://www.googleapis.com.example.com/auth/admin.readonly")).toBe(false);
+  });
+
+  test("verbs that mutate without saying write", () => {
+    for (const s of ["mail.send", "send:mail", "messages:compose", "rows.insert", "data_import", "members:remove", "pages.edit"]) {
+      expect([s, isReadOnlyScope(s)]).toEqual([s, false]);
+    }
+    // Whole words only: these merely contain one.
+    for (const s of ["editor:read", "sender.read", "important:read", "removed_items:read"]) {
+      expect([s, isReadOnlyScope(s)]).toEqual([s, true]);
+    }
   });
 
   test("--read-only keeps only the non-mutating scopes", () => {
@@ -406,5 +714,52 @@ describe("scope selection", () => {
     const line = summarizeScopes(many.join(" "));
     expect(line).toContain("21 granted, 1 of them write");
     expect(line).toContain("db:write");
+  });
+});
+
+
+describe("insufficient_scope challenges", () => {
+  const CHALLENGE =
+    'Bearer error="insufficient_scope", ' +
+    'error_description="This tool requires the database:write OAuth scope.", ' +
+    'scope="database:write", resource_metadata="https://mcp.supabase.com/.well-known/x"';
+
+  test("turns the transport's dead end into the command that fixes it", () => {
+    recordScopeChallenge("supabase", CHALLENGE);
+    // Verbatim from @modelcontextprotocol/sdk streamableHttp.js. The transport
+    // retries a 403 by re-running auth(), which refreshes -- and a refresh
+    // cannot widen a grant -- so the replay draws the identical 403 and this
+    // message is all that is left of it.
+    const hint = authHint("supabase", new Error("Server returned 403 after trying upscoping"));
+    expect(hint).toContain("database:write");
+    expect(hint).toContain("autorouter login supabase --force --all-scopes");
+    expect(hint).not.toContain("upscoping");
+    clearScopeChallenge("supabase");
+  });
+
+  test("a 401 still reports as a missing grant, not a narrow one", () => {
+    recordScopeChallenge("supabase", CHALLENGE);
+    expect(authHint("supabase", new Error("HTTP 401 Unauthorized"))).toBe(
+      "needs authorization \u2014 run: autorouter login supabase",
+    );
+    clearScopeChallenge("supabase");
+  });
+
+  test("challenges are per server and ignored when absent", () => {
+    recordScopeChallenge("supabase", CHALLENGE);
+    const other = authHint("linear", new Error("Server returned 403 after trying upscoping"));
+    expect(other).toBe("Server returned 403 after trying upscoping");
+    clearScopeChallenge("supabase");
+  });
+
+  test("ignores a 403 that is not about scope", () => {
+    recordScopeChallenge("stripe", 'Bearer error="invalid_token"');
+    expect(authHint("stripe", new Error("boom 403"))).toBe("boom 403");
+  });
+
+  test("an unrelated error is passed through untouched", () => {
+    recordScopeChallenge("supabase", CHALLENGE);
+    expect(authHint("supabase", new Error("ECONNRESET"))).toBe("ECONNRESET");
+    clearScopeChallenge("supabase");
   });
 });

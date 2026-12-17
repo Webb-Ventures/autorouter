@@ -38,14 +38,21 @@ export function run(
         : setTimeout(() => {
             timedOut = true;
             child.kill("SIGKILL");
+            // `close` waits for the pipes, and a grandchild that inherited them
+            // keeps them open after the child is dead. Settle now and let go of
+            // the streams, or the timeout is only as good as the slowest
+            // descendant.
+            child.stdout.destroy();
+            child.stderr.destroy();
+            done(() => reject(new Error(`${command} timed out after ${opts.timeoutMs}ms`)));
           }, opts.timeoutMs);
 
-    const done = (fn: () => void) => {
+    function done(fn: () => void) {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       fn();
-    };
+    }
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -66,6 +73,34 @@ export function run(
     child.stdin.on("error", () => {});
     if (opts.input !== undefined) child.stdin.write(opts.input);
     child.stdin.end();
+  });
+}
+
+/**
+ * Run a command with its output going straight to the terminal.
+ *
+ * The opposite trade from run(): nothing is captured, so the caller learns only
+ * the exit code, but the user watches it happen. That is the right way round
+ * for a package-manager install, which can take a minute and prints progress
+ * the whole time — buffering it would look like a hang and then dump the log
+ * after it no longer matters.
+ */
+export function runStreaming(
+  command: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: "inherit",
+      cwd: opts.cwd,
+      env: opts.env,
+      // Package managers on Windows are .cmd shims, which spawn cannot execute
+      // without a shell.
+      shell: process.platform === "win32",
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code));
   });
 }
 
@@ -97,4 +132,76 @@ export function which(command: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Every live process descended from `pid`, children before grandchildren.
+ *
+ * Has to be asked while `pid` is still running: once it exits, its children
+ * are reparented to init and nothing links them back to it. Empty on Windows,
+ * where there is no `ps` (and no reparenting to init to cause the problem).
+ */
+export async function descendants(pid: number): Promise<number[]> {
+  if (process.platform === "win32") return [];
+  let stdout: string;
+  try {
+    ({ stdout } = await run("ps", ["-A", "-o", "pid=", "-o", "ppid="], { timeoutMs: 5000 }));
+  } catch {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of stdout.split("\n")) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (!child || parent === undefined || Number.isNaN(parent)) continue;
+    const list = children.get(parent);
+    if (list) list.push(child);
+    else children.set(parent, [child]);
+  }
+  const out: number[] = [];
+  const queue = [pid];
+  const seen = new Set(queue);
+  while (queue.length) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      out.push(child);
+      queue.push(child);
+    }
+  }
+  return out;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // EPERM: it exists but is not ours, so not one we started either.
+    return false;
+  }
+}
+
+/**
+ * Stops whichever of `pids` are still running: SIGTERM, then SIGKILL for any
+ * still there after `graceMs`.
+ */
+export async function reap(pids: number[], graceMs = 2000): Promise<void> {
+  let left = pids.filter(alive);
+  if (!left.length) return;
+  for (const pid of left) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    left = left.filter(alive);
+    if (!left.length) return;
+  }
+  for (const pid of left) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
 }

@@ -1,0 +1,368 @@
+name: Infra
+
+# Pulumi CI for infra/pulumi, laid out as BTS's infra.yml: a stack is previewed read-only, and
+# applied only from the plan that preview saved.
+#
+#   pull request into main          ->  checks + preview dev, as a comment
+#   pull request into release/v*    ->  checks + preview production, as a comment
+#   called by dev.yml (main)        ->  checks + preview dev -> apply dev
+#   called by deploy.yml (release)  ->  checks + preview production -> apply production, once approved
+#   manual dispatch                 ->  checks + preview <stack> -> apply <stack> if `apply` is ticked
+#
+# Production changes only from a release branch (release/vX.Y.Z, RELEASING.md): the pull
+# request from main into it is where production's plan is read, and its merge is the push that
+# applies. A push to main applies dev and nothing else. The apply job checks the branch
+# itself, and the `-rw` environments' branch policies hold a branch's copy of this file to it.
+#
+# There is no `push` trigger: deploy.yml and dev.yml own the push, because the page's deploy
+# has to come after the apply, and two workflows started by one push cannot order themselves.
+#
+# The apply is held to the plan its own preview saved (`--save-plan` / `up --plan`), so the
+# plan a reviewer read is the plan that runs. If Cloudflare moved in between, the apply fails
+# rather than doing something else: run the workflow again for a new plan. A plan that changes
+# nothing skips the apply, and with it the approval. A plan that deletes or replaces a resource
+# infra/pulumi/expected-deletions.json does not list is refused before any apply. The plan
+# reaches the apply as an artifact, encrypted: this repository is public ("Seal the plan").
+#
+# Where BTS takes an AWS role over OIDC, this has no AWS: the state is in an R2 bucket, reached
+# through its S3 API with a key, and a stack's secrets are encrypted with a passphrase. So each
+# environment holds five secrets, and how far a job can reach is which environment's secrets it
+# gets, where in BTS it is which role the environment may take:
+#
+#   | environment           | branches   | approval           | CLOUDFLARE_API_TOKEN |
+#   | --------------------- | ---------- | ------------------ | -------------------- |
+#   | infra-production-ro   | any        | none               | read                 |
+#   | infra-production-rw   | release/v* | required reviewers | edit                 |
+#   | infra-dev-ro          | any        | none               | read                 |
+#   | infra-dev-rw          | main       | none               | edit                 |
+#
+# Each holds PULUMI_STATE_ACCESS_KEY_ID, PULUMI_STATE_SECRET_ACCESS_KEY, PULUMI_CONFIG_PASSPHRASE,
+# CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (infra/pulumi/README.md, "Deploying from CI").
+# The `-ro` ones take no branch policy because a pull request's ref is refs/pull/N/merge, which
+# no policy matches; a pull request from a branch of this repository runs its own program with
+# their secrets, which is why their token is the read one. Forks get no secrets and no preview.
+#
+# Pull request previews are off until the repository variable INFRA_PREVIEW_ON_PULL_REQUEST is
+# `true`, so a pull request opened before the environments exist is not failed by them.
+
+on:
+  pull_request:
+    branches: [main, "release/v*"]
+    paths:
+      - "infra/pulumi/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/infra.yml"
+      - ".github/scripts/infra-plan.mjs"
+  workflow_call:
+    inputs:
+      stack:
+        description: The stack to preview (production or dev), and to apply if `apply` is true
+        type: string
+        required: true
+      apply:
+        description: Apply the plan the preview saves
+        type: boolean
+        default: false
+    outputs:
+      has_changes:
+        description: >-
+          Whether the preview found anything to apply. Only "false" means the stack already
+          matched the commit; anything else counts as changes.
+        value: ${{ jobs.preview.outputs.has_changes }}
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: The stack to preview
+        type: choice
+        required: true
+        options: [production, dev]
+      apply:
+        description: Apply the plan the preview saves (production from a release branch, dev from main)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A pull request has no inputs: its base branch says which stack, production for a pull
+# request into a release branch and dev for any other. A job's `environment` and
+# `concurrency` cannot read `env`, so they derive the name again.
+env:
+  PULUMI_STACK: ${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}
+  # `up --plan` is hidden without it.
+  PULUMI_EXPERIMENTAL: "true"
+  PULUMI_SKIP_UPDATE_CHECK: "true"
+
+jobs:
+  # Everything that can fail without credentials: the type-checker and the program's tests.
+  checks:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
+      - name: Typecheck
+        run: pnpm --filter @autorouter/infra run typecheck
+      - name: Test
+        run: pnpm --filter @autorouter/infra test
+
+  preview:
+    name: Preview / ${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}
+    needs: checks
+    # A call or a dispatch always previews. A pull request does once the environments are set
+    # up, and never from a fork, which gets no secrets.
+    if: >-
+      ${{ github.repository == 'Webb-Ventures/autorouter' && (github.event_name != 'pull_request'
+      || (vars.INFRA_PREVIEW_ON_PULL_REQUEST == 'true'
+      && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment: infra-${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}-ro
+    # A called or dispatched preview and its apply hold the stack's group, so no other apply
+    # moves the state between a plan and its apply, and neither is cancelled once started. A
+    # pull request's preview waits in a group of its own, where a newer push's cancels it.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('infra-preview-pr-{0}', github.event.pull_request.number) || format('infra-{0}', inputs.stack) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      has_changes: ${{ steps.delta.outputs.has_changes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # No secret is in the environment while dependencies install: a pull request's install
+      # runs a pull request's scripts.
+      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
+      - uses: pulumi/actions@v7 # no command: installs the CLI
+
+      # R2, through its S3 API: scripts/env.sh turns the state key into AWS_ACCESS_KEY_ID and
+      # AWS_SECRET_ACCESS_KEY and the account id into the bucket's endpoint, and `pulumi login`
+      # with no URL takes PULUMI_BACKEND_URL. A wrong key fails here, by name.
+      - name: Login to the state backend
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash infra/pulumi/scripts/run.sh pulumi login
+
+      # --save-plan is what the apply is held to, saved from the run whose output is read. No
+      # --show-secrets, so secret values print as [secret]. Cloudflare's account and zone ids
+      # are kept secret here too (this repository is public), and a resource's id can hold
+      # one, so anything shaped like one is taken out of the text the comment will carry.
+      - name: Preview
+        id: preview
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          bash infra/pulumi/scripts/run.sh pulumi preview --stack "${PULUMI_STACK}" --diff \
+            --non-interactive --color never --save-plan plan.json 2>&1 \
+            | sed -u -E 's/[0-9a-f]{32}/[id]/g' | tee infra/pulumi/preview.txt
+
+      - name: Does the plan change anything
+        id: delta
+        run: node .github/scripts/infra-plan.mjs delta infra/pulumi/plan.json
+
+      # What the apply's reviewer reads: the table, and the diff under it.
+      - name: Summarise the plan
+        if: always()
+        run: |
+          node .github/scripts/infra-plan.mjs summary infra/pulumi/plan.json
+          {
+            echo '<details><summary>The full diff</summary>'
+            echo
+            echo '```'
+            tail -c 60000 infra/pulumi/preview.txt 2>/dev/null || echo 'The preview wrote nothing.'
+            echo '```'
+            echo
+            echo '</details>'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # Before any apply: the apply needs this job and is held to its plan, so a plan refused
+      # here changes nothing.
+      - name: Refuse a delete or replace nobody expected
+        run: >-
+          node .github/scripts/infra-plan.mjs guard infra/pulumi/plan.json
+          infra/pulumi/expected-deletions.json "${PULUMI_STACK}"
+
+      # BTS uploads the plan as it is; its repositories are private. A saved plan holds each
+      # resource's id in the clear, the Worker's id is made of the account id, and anyone may
+      # download a public repository's artifacts. So the plan travels to the apply encrypted
+      # with the stack's own passphrase, and the comment reads changes.json: each changed
+      # resource's URN and what happens to it, and nothing else of the plan.
+      - name: Seal the plan
+        if: ${{ always() && hashFiles('infra/pulumi/plan.json') != '' }}
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        working-directory: infra/pulumi
+        run: |
+          node ../../.github/scripts/infra-plan.mjs export plan.json changes.json
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in plan.json -out plan.json.enc \
+            -pass env:PULUMI_CONFIG_PASSPHRASE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-${{ env.PULUMI_STACK }}
+          path: |
+            infra/pulumi/plan.json.enc
+            infra/pulumi/changes.json
+            infra/pulumi/preview.txt
+          if-no-files-found: ignore
+          # A rerun of a failed preview uploads again under the same name.
+          overwrite: true
+          retention-days: 14
+
+  # One comment per stack on the pull request, edited in place on each push. It runs the pull
+  # request's own script with a token that may write only to the pull request, and no secret:
+  # the job that runs the program and the job that may write are never the same job.
+  comment:
+    name: Comment the plan
+    needs: preview
+    if: >-
+      ${{ always() && github.event_name == 'pull_request'
+      && needs.preview.result != 'skipped' && needs.preview.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A newer push's comment replaces an older one's, so the older is not left to land last.
+    concurrency:
+      group: infra-plan-comment-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plan-*
+          path: plans
+      - name: Post the plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PREVIEW_RESULT: ${{ needs.preview.result }}
+        run: |
+          node .github/scripts/infra-plan.mjs comment "plans/plan-${PULUMI_STACK}" \
+            infra/pulumi/expected-deletions.json "${PULUMI_STACK}" "${RUNNER_TEMP}/comment.md"
+          marker="<!-- infra-plan:${PULUMI_STACK} -->"
+          id="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n 1)"
+          if [ -n "${id}" ]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" \
+              -F "body=@${RUNNER_TEMP}/comment.md" --silent
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+              -F "body=@${RUNNER_TEMP}/comment.md" --silent
+          fi
+
+  apply:
+    name: Apply / ${{ inputs.stack }}
+    needs: preview
+    # Never on a pull request, and only from the stack's own branch: production from a release
+    # branch, dev from main. The environment's branch policy is what holds a branch's copy of
+    # this file to that, and the check here says so before the environment refuses. `has_changes != 'false'`: only a preview that said there
+    # is nothing to do skips the apply.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && inputs.apply
+      && ((inputs.stack == 'production' && startsWith(github.ref, 'refs/heads/release/v'))
+      || (inputs.stack == 'dev' && github.ref == 'refs/heads/main'))
+      && needs.preview.result == 'success' && needs.preview.outputs.has_changes != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # infra-production-rw's required reviewers approve each production apply, after reading
+    # the plan in the preview job's summary. BTS waits on an approval issue instead, only
+    # because a private repository's plan gave it no required reviewers; this one is public.
+    environment: infra-${{ inputs.stack }}-rw
+    # The stack's group, which its preview held: one apply at a time.
+    concurrency:
+      group: infra-${{ inputs.stack }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # No secret is in the environment while dependencies install.
+      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
+      - uses: pulumi/actions@v7 # no command: installs the CLI
+
+      - name: Fetch the plan the preview job produced
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-${{ inputs.stack }}
+          path: infra/pulumi
+
+      # The preview job encrypted it with the stack's passphrase ("Seal the plan").
+      - name: Require a plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        working-directory: infra/pulumi
+        run: |
+          if [ ! -s plan.json.enc ]; then
+            echo "::error::The preview saved no plan, so there is nothing to hold this apply to."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in plan.json.enc -out plan.json \
+            -pass env:PULUMI_CONFIG_PASSPHRASE
+
+      - name: Summarise the plan
+        run: node .github/scripts/infra-plan.mjs summary infra/pulumi/plan.json
+
+      - name: Login to the state backend
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash infra/pulumi/scripts/run.sh pulumi login
+
+      # Held to the plan the preview printed. No --diff: it could only print that plan again.
+      - name: Up
+        env:
+          PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}
+          PULUMI_STATE_SECRET_ACCESS_KEY: ${{ secrets.PULUMI_STATE_SECRET_ACCESS_KEY }}
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          bash infra/pulumi/scripts/run.sh pulumi up --stack "${PULUMI_STACK}" --plan plan.json
+          --yes --non-interactive --color never --suppress-progress
