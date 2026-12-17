@@ -181,3 +181,37 @@ describe("refresh serialization", () => {
     expect(seen).toBe(1);
   });
 });
+
+describe("closing a server behind a launcher", () => {
+  /**
+   * `npx firebase-tools mcp` is npm, which runs firebase in a child of its own.
+   * close() used to signal npm alone, and firebase lived on under init: one
+   * ~160 MB process per reconnect, per session.
+   */
+  test.skipIf(process.platform === "win32")("stops the launcher's children too", async () => {
+    const { fake } = await import("./support.ts");
+    const pidFile = join(dir, "pids.json");
+    const server = fake();
+    const client = await connect({
+      name: "launched",
+      transport: "stdio",
+      command: process.execPath,
+      args: [join(__dirname, "fixtures", "launcher.mjs"), pidFile, server.command, ...server.args],
+      origin: "test",
+    } as any);
+    const { readFile } = await import("node:fs/promises");
+    const { child, helper } = JSON.parse(await readFile(pidFile, "utf8"));
+    await client.close();
+    await new Promise((r) => setTimeout(r, 200));
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive(child)).toBe(false);
+    expect(alive(helper)).toBe(false);
+  }, 30_000);
+});

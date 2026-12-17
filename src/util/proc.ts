@@ -133,3 +133,75 @@ export function which(command: string): string | null {
   }
   return null;
 }
+
+/**
+ * Every live process descended from `pid`, children before grandchildren.
+ *
+ * Has to be asked while `pid` is still running: once it exits, its children
+ * are reparented to init and nothing links them back to it. Empty on Windows,
+ * where there is no `ps` (and no reparenting to init to cause the problem).
+ */
+export async function descendants(pid: number): Promise<number[]> {
+  if (process.platform === "win32") return [];
+  let stdout: string;
+  try {
+    ({ stdout } = await run("ps", ["-A", "-o", "pid=", "-o", "ppid="], { timeoutMs: 5000 }));
+  } catch {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of stdout.split("\n")) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (!child || parent === undefined || Number.isNaN(parent)) continue;
+    const list = children.get(parent);
+    if (list) list.push(child);
+    else children.set(parent, [child]);
+  }
+  const out: number[] = [];
+  const queue = [pid];
+  const seen = new Set(queue);
+  while (queue.length) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      out.push(child);
+      queue.push(child);
+    }
+  }
+  return out;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // EPERM: it exists but is not ours, so not one we started either.
+    return false;
+  }
+}
+
+/**
+ * Stops whichever of `pids` are still running: SIGTERM, then SIGKILL for any
+ * still there after `graceMs`.
+ */
+export async function reap(pids: number[], graceMs = 2000): Promise<void> {
+  let left = pids.filter(alive);
+  if (!left.length) return;
+  for (const pid of left) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    left = left.filter(alive);
+    if (!left.length) return;
+  }
+  for (const pid of left) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+}
