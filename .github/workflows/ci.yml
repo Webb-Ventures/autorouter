@@ -39,6 +39,12 @@ jobs:
 
       # Only the CLI's own dependencies are needed here, not the site's or the
       # infrastructure's.
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
       - name: Typecheck
@@ -125,6 +131,8 @@ jobs:
   package:
     name: package contents
     runs-on: ubuntu-latest
+    env:
+      AUTOROUTER_REQUIRE_RELAY: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -135,6 +143,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+
+      # The relay (relay/) is Go; the build cross-compiles it for every platform.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache: false
 
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
       - run: pnpm run build

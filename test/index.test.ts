@@ -173,6 +173,11 @@ describe("server config normalization", () => {
     const self = normalizeServer("autorouter", { command: "bun", args: ["/x/autorouter/src/cli.ts"] }, "claude")!;
     expect(isSelfReference(self)).toBe(true);
   });
+
+  test("recognizes the relay init writes as the router too", () => {
+    const relay = normalizeServer("autorouter", { command: "/home/u/.autorouter/bin/autorouter-relay" }, "claude")!;
+    expect(isSelfReference(relay)).toBe(true);
+  });
 });
 
 describe("dedupe", () => {
