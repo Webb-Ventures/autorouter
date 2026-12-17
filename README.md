@@ -3,8 +3,9 @@
 [![CI](https://github.com/Webb-Ventures/autorouter/actions/workflows/ci.yml/badge.svg)](https://github.com/Webb-Ventures/autorouter/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/autorouter-mcp.svg)](https://www.npmjs.com/package/autorouter-mcp)
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![website: autorouter.dev](https://img.shields.io/badge/website-autorouter.dev-black.svg)](https://autorouter.dev)
 
-One tool instead of every tool.
+One tool instead of every tool. Docs, guides and the blog are at [autorouter.dev](https://autorouter.dev).
 
 Every MCP server you register injects its full tool list — names, descriptions,
 JSON schemas — into the system prompt on every single turn. Five servers and a
