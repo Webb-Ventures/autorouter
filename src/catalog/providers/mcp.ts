@@ -10,6 +10,7 @@ import { estimateTokens } from "../types.ts";
 import { regularAppFor } from "../../util/macApp.ts";
 import { serializeRefresh } from "../../config/refresh.ts";
 import { ensureManaged, isManaged } from "../../util/managed.ts";
+import { descendants, reap } from "../../util/proc.ts";
 
 const CLIENT_INFO = { name: "autorouter", version: "0.1.0" };
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -112,6 +113,19 @@ function stdioTransport(entry: Extract<ServerEntry, { transport: "stdio" }>, int
   // pipe nobody reads fills up: once it does, a chatty server blocks on its
   // next log line and stops answering. Discard as it arrives.
   transport.stderr?.on("data", () => {});
+  // The SDK's close() signals only the process it spawned. Behind a package
+  // runner that is a launcher: `npx pkg` is npm, which runs the package's bin
+  // in a child of its own, and killing npm reparents that child to init, still
+  // running. Each reconnect then left one behind (firebase-tools: ~160 MB a
+  // time, with every session's router reconnecting it). So the whole tree is
+  // noted while the root still links it, and whatever outlives close() stopped.
+  const close = transport.close.bind(transport);
+  transport.close = async () => {
+    const root = transport.pid;
+    const tree = root ? await descendants(root) : [];
+    await close();
+    await reap(tree);
+  };
   return transport;
 }
 
