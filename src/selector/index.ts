@@ -4,6 +4,7 @@ import type { Scored } from "../index/search.ts";
 import type { SelectorBackend, SelectorResult } from "./types.ts";
 import { SELECTOR_SYSTEM, buildSelectorUser, isEmptySelection, parseSelections } from "./prompt.ts";
 import { apiBackend, cliBackend, samplingBackend } from "./backends.ts";
+import { envIdentity } from "../util/env.ts";
 
 /**
  * Memoized selections, keyed by query and candidate set.
@@ -38,8 +39,8 @@ function cacheKey(query: string, candidates: Scored[], maxResults: number): stri
   // The candidate ids are part of the key, so a refreshed catalog invalidates
   // exactly the entries whose answer could actually differ. So is the limit:
   // an answer cut to one result is not the answer to the same query asked for
-  // eight.
-  return `${maxResults}\u0000${query.trim().toLowerCase()}\u0000${candidates.map((c) => c.capability.id).join(",")}`;
+  // eight. And the session's environment: daemon sessions differ in model and keys.
+  return `${envIdentity()}\u0000${maxResults}\u0000${query.trim().toLowerCase()}\u0000${candidates.map((c) => c.capability.id).join(",")}`;
 }
 
 export type SelectorContext = {

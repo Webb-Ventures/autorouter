@@ -2,7 +2,7 @@
 
 // Command autorouter-relay is what a harness session runs as its autorouter
 // MCP server. It holds nothing: it finds (or starts) the one autorouter daemon
-// for this user and environment, tells it which folder the session is in, and
+// for this user, tells it which folder the session is in, and
 // passes MCP messages both ways. A whole `autorouter serve` per session cost
 // ~150 MB of Node; this costs a few MB.
 //
@@ -35,15 +35,42 @@ type config struct {
 	Version string   `json:"version"`
 }
 
-// identityEnv is every variable that changes what the router reads or how it
-// behaves. Sessions that differ in any of them get their own daemon. PATH is
-// left out on purpose: it differs between shells for reasons that do not
-// matter here, and would give nearly every session a daemon of its own.
-var identityEnv = []string{
-	"HOME", "AUTOROUTER_HOME", "AUTOROUTER_CONFIG", "AUTOROUTER_CACHE_DIR", "AUTOROUTER_DYNAMIC",
-	"AUTOROUTER_OAUTH_PORT", "AUTOROUTER_CONNECT_ATTEMPT_TIMEOUT_MS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-	"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CMUX_SURFACE_ID", "CMUX_CUA_SOCKET_PATH", "CMUX_BUNDLED_CLI_PATH",
-	"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "VOYAGE_API_KEY", "OLLAMA_HOST", "NPM_CONFIG_REGISTRY",
+// daemonEnv decides which daemon a session reaches: where the socket lives and
+// whose files it reads. One daemon serves every other session of the user.
+var daemonEnv = []string{"HOME", "AUTOROUTER_HOME"}
+
+// sessionEnv is what else changes what the router reads or how it behaves.
+// These used to name the socket too, so a second Claude install
+// (CLAUDE_CONFIG_DIR) or a Codex session (its own AUTOROUTER_* settings) got a
+// daemon of its own, each starting its own copy of every downstream server.
+// Now they go in the hello and the daemon applies them to that session alone.
+// Every AUTOROUTER_* variable but AUTOROUTER_HOME is one too. PATH is left out
+// on purpose: it differs between shells for reasons that do not matter here.
+// Keep in step with SESSION_ENV in src/util/env.ts.
+var sessionEnv = []string{
+	"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CMUX_SURFACE_ID",
+	"CMUX_CUA_SOCKET_PATH", "CMUX_BUNDLED_CLI_PATH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+	"VOYAGE_API_KEY", "OLLAMA_HOST", "NPM_CONFIG_REGISTRY",
+}
+
+// sessionValues is the set session variables, for the hello.
+func sessionValues() map[string]string {
+	out := map[string]string{}
+	for _, kv := range os.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(name, "AUTOROUTER_") && name != "AUTOROUTER_HOME" {
+			out[name] = value
+		}
+	}
+	for _, name := range sessionEnv {
+		if value, set := os.LookupEnv(name); set {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 func main() {
@@ -94,7 +121,7 @@ func readConfig(path string) (config, error) {
 	return cfg, nil
 }
 
-// socketPath names the daemon for this environment and installed version.
+// socketPath names the daemon for this user, home and installed version.
 // Values are hashed, never written anywhere.
 func socketPath(cfg config, runDir string) string {
 	h := sha256.New()
@@ -105,7 +132,7 @@ func socketPath(cfg config, runDir string) string {
 	if info, err := os.Stat(cfg.Args[len(cfg.Args)-1]); err == nil {
 		fmt.Fprintf(h, "%d:%d\x00", info.ModTime().UnixNano(), info.Size())
 	}
-	for _, name := range identityEnv {
+	for _, name := range daemonEnv {
 		value, set := os.LookupEnv(name)
 		fmt.Fprintf(h, "%s=%t:%s\x00", name, set, value)
 	}
