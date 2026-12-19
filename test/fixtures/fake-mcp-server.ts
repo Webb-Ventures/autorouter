@@ -148,7 +148,11 @@ function bigResult(name: string, args: Record<string, unknown>): Record<string, 
 
 // One line per launch, so a test can count how many times the router started
 // this server (each catalog build launches it once).
-if (process.env.FAKE_MCP_LAUNCH_LOG) appendFileSync(process.env.FAKE_MCP_LAUNCH_LOG, "launch\n");
+// One line per launch, naming the Claude install it was started for, if any.
+if (process.env.FAKE_MCP_LAUNCH_LOG) {
+  const install = process.env.CLAUDE_CONFIG_DIR;
+  appendFileSync(process.env.FAKE_MCP_LAUNCH_LOG, install ? `launch ${install}\n` : "launch\n");
+}
 
 const server = new Server(
   // Read from a file when one is named, so a test can "release" a new version

@@ -3,6 +3,7 @@ import type { ServerEntry } from "../config/types.ts";
 import { connect, withTimeout } from "../catalog/providers/mcp.ts";
 import { authHint } from "../config/oauth.ts";
 import { isManaged } from "../util/managed.ts";
+import { envIdentity } from "../util/env.ts";
 
 /**
  * Replaces an error with its actionable form, keeping the original when
@@ -56,8 +57,13 @@ type Slot = {
 
 const slots = new Map<string, Slot>();
 
+/**
+ * The entry, plus the session environment its process would inherit: one
+ * daemon serves sessions with different CLAUDE_CONFIG_DIRs and API keys, and a
+ * child started for one must not answer another.
+ */
 function targetKey(entry: ServerEntry): string {
-  return JSON.stringify({ ...entry, origin: "" });
+  return JSON.stringify({ ...entry, origin: "", session: envIdentity() });
 }
 
 function lease(entry: ServerEntry): Slot {
