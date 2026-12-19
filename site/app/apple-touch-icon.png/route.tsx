@@ -7,10 +7,10 @@ export const dynamic = "force-static";
 export function GET() {
   return new ImageResponse(
     (
-      <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: "#231a31" }}>
+      <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: SITE.colors.night }}>
         <div style={{ display: "flex", flexWrap: "wrap", width: 116, gap: 10 }}>
           {Array.from({ length: 9 }, (_, i) => (
-            <div key={i} style={{ width: 32, height: 32, background: i === 4 ? SITE.colors.peach : "#55456f" }} />
+            <div key={i} style={{ width: 32, height: 32, background: i === 4 ? SITE.colors.accent : "#454850" }} />
           ))}
         </div>
       </div>

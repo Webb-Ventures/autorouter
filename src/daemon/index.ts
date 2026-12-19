@@ -7,6 +7,7 @@ import { Router } from "../router.ts";
 import { runSession, type SessionRouters } from "../server/index.ts";
 import { ensureDir, exists, removePath, writeText } from "../util/fs.ts";
 import { homeDir } from "../util/paths.ts";
+import { envIdentity, installSessionEnv, sessionEnvFrom, withSessionEnv } from "../util/env.ts";
 
 /**
  * `autorouter daemon`: one process that serves every session.
@@ -18,13 +19,27 @@ import { homeDir } from "../util/paths.ts";
  * one watcher, one rebuild per change — and every router shares downstream
  * connections (see ConnectionPool), so a server runs once, not per session.
  *
- * The relay chooses the socket, from the environment that changes what the
- * router reads (CLAUDE_CONFIG_DIR, the AUTOROUTER_* paths) and the installed
- * version, so sessions that must not share a daemon never find the same one.
+ * There is one daemon per user, home and installed version: the relay names
+ * the socket from HOME, AUTOROUTER_HOME and the install alone. The rest of the
+ * environment that changes what the router reads (CLAUDE_CONFIG_DIR, the
+ * other AUTOROUTER_* settings, API keys) comes in the hello, and the session
+ * runs under it (see util/env.ts); sessions share a router only when both
+ * folder and environment match.
  */
 
 /** The first line a relay sends. */
-export type Hello = { v: 1; cwd?: string; pid?: number; relay?: string };
+export type Hello = {
+  v: 1;
+  cwd?: string;
+  pid?: number;
+  relay?: string;
+  /**
+   * The session's own values for the session variables; one left out is
+   * unset. Relays from before one daemon per user send none: they hashed
+   * their environment into the socket, so the daemon's own is theirs.
+   */
+  env?: Record<string, string>;
+};
 
 const HELLO_LIMIT = 64 * 1024;
 const DEFAULT_IDLE_SEC = 600;
@@ -41,16 +56,24 @@ function log(message: string): void {
  * few folders, and building a catalog is the expensive part.
  */
 export class RouterHub implements SessionRouters {
-  private byCwd = new Map<string, { router: Promise<Router>; refs: number; linger?: ReturnType<typeof setTimeout> }>();
+  /** By folder and session environment (see util/env.ts). */
+  private byCwd = new Map<
+    string,
+    { cwd: string; router: Promise<Router>; refs: number; linger?: ReturnType<typeof setTimeout> }
+  >();
 
   constructor(private lingerMs = ROUTER_LINGER_MS) {}
 
+  private keyOf(cwd: string): string {
+    return `${resolve(cwd)}\u0000${envIdentity()}`;
+  }
+
   async acquire(cwd: string): Promise<Router> {
-    const key = resolve(cwd);
+    const key = this.keyOf(cwd);
     let held = this.byCwd.get(key);
     if (!held) {
-      const router = Router.create({ cwd: key, warmInBackground: true });
-      held = { router, refs: 0 };
+      const router = Router.create({ cwd: resolve(cwd), warmInBackground: true });
+      held = { cwd: resolve(cwd), router, refs: 0 };
       const entry = held;
       router.catch(() => {
         if (this.byCwd.get(key) === entry) this.byCwd.delete(key);
@@ -91,7 +114,12 @@ export class RouterHub implements SessionRouters {
 
   /** Folders with a router, held or lingering. */
   folders(): string[] {
-    return [...this.byCwd.keys()];
+    return [...new Set([...this.byCwd.values()].map((held) => held.cwd))];
+  }
+
+  /** Routers, held or lingering, counting one per folder and environment. */
+  size(): number {
+    return this.byCwd.size;
   }
 
   async closeAll(): Promise<void> {
@@ -190,6 +218,7 @@ export async function runDaemon(opts: { socket: string; idleSec?: number }): Pro
     await removePath(socket);
   }
 
+  installSessionEnv();
   const hub = new RouterHub();
   let sessions = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -215,6 +244,14 @@ export async function runDaemon(opts: { socket: string; idleSec?: number }): Pro
       log(`dropped a connection: ${(err as Error).message}`);
       return;
     }
+    // Everything the session does, the router it gets included, runs under
+    // its own environment.
+    if (hello.env === undefined) return serve(conn, hello);
+    const env = sessionEnvFrom(hello.env);
+    return withSessionEnv(env, () => serve(conn, hello));
+  }
+
+  async function serve(conn: net.Socket, hello: Hello): Promise<void> {
     const cwd = sessionCwd(hello);
     let router: Router;
     try {

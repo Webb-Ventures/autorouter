@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { COLS, KEPT, PER_SQUARE, SQUARES, TOKENS, formatTokens } from "@/lib/meter";
-import { allowsMotion, whenReady } from "@/lib/motion";
+import { allowsMotion } from "@/lib/motion";
 import { NoteRef } from "./NoteRef";
 
 type Choice = "all" | "routed";
@@ -84,28 +84,26 @@ export function Meter() {
     count(0, 0);
 
     const timers: number[] = [];
-    let stopWaiting = () => {};
+    let raf = 0;
     const seen = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         seen.disconnect();
         // Wait for a painted frame as well, so a tab opened in the background plays
         // this when it is first looked at.
-        stopWaiting = whenReady(() =>
-          requestAnimationFrame(() => {
-            timers.push(
-              window.setTimeout(() => !touched.current && show("all", true), 450),
-              window.setTimeout(() => !touched.current && show("routed", true), 2300),
-            );
-          }),
-        );
+        raf = requestAnimationFrame(() => {
+          timers.push(
+            window.setTimeout(() => !touched.current && show("all", true), 450),
+            window.setTimeout(() => !touched.current && show("routed", true), 2300),
+          );
+        });
       },
       { threshold: 0.5 },
     );
     seen.observe(grid.current);
     return () => {
       seen.disconnect();
-      stopWaiting();
+      cancelAnimationFrame(raf);
       timers.forEach(clearTimeout);
       clearTimeout(settle.current);
       cancelAnimationFrame(frame.current);

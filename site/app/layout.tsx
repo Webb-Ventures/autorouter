@@ -7,11 +7,10 @@ import "./globals.css";
 
 // Both faces are variable fonts under the SIL Open Font Licence (public/fonts/*.LICENSE.txt).
 const sans = localFont({
-  src: "./fonts/bricolage-grotesque.woff2",
+  src: "./fonts/instrument-sans.woff2",
   variable: "--font-sans",
-  weight: "200 800",
+  weight: "400 700",
   display: "swap",
-  declarations: [{ prop: "font-stretch", value: "75% 100%" }],
   fallback: ["Helvetica Neue", "Arial", "sans-serif"],
 });
 
@@ -78,7 +77,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: SITE.colors.paper,
-  colorScheme: "dark",
+  colorScheme: "light",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

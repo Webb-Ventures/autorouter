@@ -230,6 +230,7 @@ export class Router {
         const sameFilter =
           JSON.stringify(resolved.config.exclude) === JSON.stringify(this.resolved.config.exclude);
         const catalog = await buildCatalog(resolved, {
+          force: opts.force,
           previous:
             fileChangeOnly && sameFilter ? { catalog: this.catalog, servers: this.resolved.servers } : undefined,
         });

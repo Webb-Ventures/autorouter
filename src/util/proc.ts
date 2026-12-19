@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
+import { childEnv } from "./env.ts";
 
 /**
  * Bun-free process helpers, for the same reason as util/fs.ts: the router is
@@ -24,7 +25,8 @@ export function run(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: opts.env as NodeJS.ProcessEnv | undefined,
+      // Never left out: a daemon session's values reach the child only in a copy.
+      env: (opts.env as NodeJS.ProcessEnv | undefined) ?? childEnv(),
     });
 
     let stdout = "";
@@ -94,7 +96,7 @@ export function runStreaming(
     const child = spawn(command, args, {
       stdio: "inherit",
       cwd: opts.cwd,
-      env: opts.env,
+      env: opts.env ?? childEnv(),
       // Package managers on Windows are .cmd shims, which spawn cannot execute
       // without a shell.
       shell: process.platform === "win32",

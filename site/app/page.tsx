@@ -1,8 +1,5 @@
 import type { Metadata } from "next";
-import { Fragment } from "react";
-import { Flow } from "@/components/Flow";
 import { Footer } from "@/components/Footer";
-import { Glyph } from "@/components/Glyph";
 import { InstallCommand } from "@/components/InstallCommand";
 import { JsonLd } from "@/components/JsonLd";
 import { Logo } from "@/components/Logo";
@@ -11,8 +8,10 @@ import { Meter } from "@/components/Meter";
 import { NoteRef } from "@/components/NoteRef";
 import { Quickstart } from "@/components/Quickstart";
 import { Rich } from "@/components/Rich";
+import { Session } from "@/components/Session";
 import { CLIENTS, FAQ, plain } from "@/lib/content";
 import * as logos from "@/lib/logos";
+import { TOKENS, formatTokens } from "@/lib/meter";
 import { SITE } from "@/lib/site";
 
 export const metadata: Metadata = { alternates: { canonical: "/" } };
@@ -63,68 +62,118 @@ const structuredData = {
   ],
 };
 
-const STATS = [
-  { value: "99%", label: "less context spent on tool definitions", note: 1 },
-  { value: "4", label: "tools in your prompt, however many servers you connect", note: 2 },
-  { value: "0", label: "API keys to buy. Ranking uses the model you already pay for", note: 3 },
-  { value: "1", label: "command to put everything back, byte for byte", note: null },
-];
-
-const PROBLEMS = [
+// Why a long tool list costs more than it looks. Every figure is the README's.
+const COSTS = [
   {
-    title: "You pay on every turn",
-    body: "Each MCP server puts its tool names, descriptions and JSON schemas into the system prompt on every request. Five servers and a handful of skills is routinely 20 to 30 thousand tokens, whether or not the task touches any of them.",
+    title: "You pay on every turn.",
+    body: "Five servers and a handful of skills is often 20 to 30 thousand tokens, whether or not the task touches them.",
   },
   {
-    title: "More tools, worse picks",
-    body: "A longer tool list does not make an agent more capable. More candidates means more wrong picks, and the tool the task needs is harder to find among the ones it does not.",
+    title: "More tools, worse picks.",
+    body: "A longer list gives the model more wrong choices, and the tool it needs is harder to find.",
   },
   {
-    title: "Skills and plugins add up too",
-    body: "Every skill adds its name and description to the prompt. An enabled plugin loads its skills, commands and servers just by being installed.",
+    title: "Skills and plugins add up too.",
+    body: "Each skill adds its description. An enabled plugin loads its skills, commands and servers just by being installed.",
   },
 ];
 
+// What the router does beyond keeping the list short. `note` points at its caveat.
 const FEATURES = [
   {
-    glyph: [0, 1, 2, 4],
-    title: "Real schemas, not summaries",
-    body: "A search hit carries the tool's full description and input schema, the same detail a native listing has. The model never has to guess an argument name.",
+    title: "Full schemas in every result",
+    body: "A search result carries the tool's whole description and input schema, so the model never guesses an argument name.",
   },
   {
-    glyph: [1, 3, 4, 5, 7],
+    title: "No second API key",
+    body: "Search runs on a local index. The shortlist is reranked by the cheapest model in the agent you are already signed in to.",
+    note: 3,
+  },
+  {
+    title: "Tools you use become real tools",
+    body: "After its first successful call, a tool joins your tool list under its own name, and the router is out of the path.",
+  },
+  {
     title: "One sign-in for OAuth servers",
-    body: "`autorouter login` runs its own authorization flow, so a remote server works under every client. Ask for read-only scopes with `--read-only`.",
+    body: "`autorouter login` runs its own sign-in, so a remote server works in every client. Add `--read-only` to ask for read scopes only.",
   },
   {
-    glyph: [0, 3, 6, 7, 8],
-    title: "Aware of the repo you are in",
-    body: "Open a repo and its `.mcp.json` servers and `.claude/skills` become searchable there, and never show up in another project.",
-  },
-];
-
-const MORE_FEATURES = [
-  {
-    glyph: [0, 2, 4, 6, 8],
-    title: "Guardrails you set",
-    body: "Put a tool under `confirm` and its first call is held until the model asks again with the target spelled out. Put it under `exclude` and it is never surfaced.",
+    title: "Knows which repo you are in",
+    body: "A repo's `.mcp.json` servers and `.claude/skills` are searchable inside that repo, and never show up in another one.",
   },
   {
-    glyph: [2, 4, 5, 6],
-    title: "Undo in one command",
-    body: "Every config change is backed up verbatim before it is written. `autorouter restore` puts it back byte for byte.",
+    title: "Large results go to a file",
+    body: "A result over 3,000 tokens is saved to disk. The model gets its fields, a sample and how to query it, instead of the whole thing.",
   },
   {
-    glyph: [3, 4, 5],
+    title: "Measure what it saves",
+    body: "`autorouter doctor` reports what your setup costs with and without the router, per client. `autorouter audit` shows what filled each Claude Code session.",
+    note: 1,
+    // Note 1 is first cited in the section above.
+    repeat: true,
+  },
+  {
     title: "Works from a shell too",
-    body: "Agents with a terminal and no MCP support use the same engine: `autorouter search`, `autorouter describe` and `autorouter call`.",
+    body: "Agents with a terminal and no MCP support use the same search: `autorouter search`, `autorouter describe` and `autorouter call`.",
   },
 ];
 
-const HITS = [
-  { id: "mcp:deployments/get_logs", kind: "tool" },
-  { id: "mcp:monitoring/search_events", kind: "tool" },
-  { id: "skill:incident-triage", kind: "skill" },
+// Why it is safe to point at a working setup.
+const SAFEGUARDS = [
+  {
+    title: "Preview first",
+    body: "`--dry-run` shows every change `adopt` would make, and writes nothing.",
+  },
+  {
+    title: "Backed up before every write",
+    body: "Each config file is copied verbatim to `~/.autorouter/adopted/` before it changes.",
+  },
+  {
+    title: "Undo in one command",
+    body: "`autorouter restore` puts every file back, byte for byte.",
+  },
+  {
+    title: "Stays on your machine",
+    body: "A local process your client starts. No account and no hosted service. OAuth tokens are kept in `~/.autorouter/oauth`, readable only by you.",
+  },
+  {
+    title: "Your rules for risky tools",
+    body: "List a tool under `confirm` and its first call waits for a second, explicit one. List it under `exclude` and it is never offered.",
+  },
+];
+
+const STEPS = [
+  {
+    title: "The model searches",
+    body: "It describes the job in plain words and gets back a few ranked matches.",
+    code: (
+      <>
+        <span className="fn">find_capabilities</span>
+        {'({ query:\n  "inspect recent deployment errors" })'}
+      </>
+    ),
+  },
+  {
+    title: "It reads the real schema",
+    body: "The full description and input schema, so every argument is named and typed before the call.",
+    code: (
+      <>
+        <span className="fn">describe_capability</span>
+        {'({\n  id: "mcp:deployments/get_logs" })'}
+      </>
+    ),
+  },
+  {
+    title: "It calls the tool",
+    body: "The router starts the server that owns the tool, only now, and runs it. Where the client supports it, the tool then joins your tool list.",
+    note: 4,
+    code: (
+      <>
+        <span className="fn">call_capability</span>
+        {'({\n  id: "mcp:deployments/get_logs",\n  arguments: { lines: 50 }\n})'}
+      </>
+    ),
+  },
 ];
 
 export default function Home() {
@@ -138,49 +187,48 @@ export default function Home() {
 
       <main id="main">
         <section className="hero">
-          {/* The opening's squares: they gather on the mark before it settles (globals.css). */}
-          <div className="swarm" aria-hidden="true">
-            {Array.from({ length: 14 }, (_, i) => (
-              <i key={i} />
-            ))}
-          </div>
-          <div className="hero-main">
-            <div className="hero-copy">
-              <a className="pill" href={SITE.repo}>
-                Open source, MIT licensed
-              </a>
-              {/* One word per mask, so the headline can rise word by word. */}
-              <h1>
-                {SITE.headline.split(" ").map((word, i) => (
-                  <Fragment key={i}>
+          <div className="hero-copy">
+            {/* Two sentences, each starting its own line where there is room. */}
+            <h1>
+              {SITE.headline
+                .split(/(?<=\.) /)
+                .map((sentence, i) => (
+                  <span key={i}>
                     {i > 0 && " "}
-                    <span className="w">
-                      <span>{word}</span>
-                    </span>
-                  </Fragment>
+                    {sentence}
+                  </span>
                 ))}
-              </h1>
-              <p className="lede">
-                Every MCP server you connect loads its whole tool list into the prompt on every turn. autorouter keeps
-                four tools in context and finds the rest when your agent asks for them.
-              </p>
-              <InstallCommand command={SITE.install} />
-              <div className="cta-row">
-                <a className="btn btn-primary" href="#get-started">
-                  Get started
-                </a>
-                <a className="btn btn-ghost" href={SITE.repo}>
-                  <Logo path={logos.github} />
-                  View on GitHub
-                </a>
-              </div>
-            </div>
-            <div className="hero-visual">
-              <Flow />
-            </div>
+            </h1>
           </div>
-          <div className="hero-foot">
-            <p>Works with</p>
+          <div className="hero-lede">
+            <p className="lede">
+              autorouter is an open-source MCP router for Claude Code, Codex, Cursor, VS Code and Antigravity. It keeps
+              four tools in your agent&rsquo;s prompt
+              <NoteRef n={2} first /> and finds the server, skill or plugin a task needs when the agent asks for it.
+            </p>
+          </div>
+          <div className="hero-action">
+            <InstallCommand command={SITE.install} />
+            <div className="cta-row">
+              <a className="btn btn-primary" href="#get-started">
+                Get started
+              </a>
+              <a className="btn btn-ghost" href={SITE.repo}>
+                <Logo path={logos.github} />
+                View source
+              </a>
+            </div>
+            <ul className="assurances">
+              <li>MIT licence</li>
+              <li>Runs on your machine</li>
+              <li>No account needed</li>
+            </ul>
+          </div>
+          <div className="hero-visual">
+            <Session />
+          </div>
+          <div className="clients">
+            <p>Sets itself up in</p>
             <ul>
               {CLIENTS.map((client) => (
                 <li key={client.id}>
@@ -192,247 +240,147 @@ export default function Home() {
           </div>
         </section>
 
-        <section className="stats" aria-label="At a glance">
-          {STATS.map((stat) => (
-            <p key={stat.value} className="stat reveal">
-              <strong>{stat.value}</strong>
-              <span>
-                {stat.label}
-                {stat.note && <NoteRef n={stat.note} first />}
-              </span>
+        <section id="why" className="section cost">
+          <div className="cost-text reveal">
+            <h2>Tool definitions fill the prompt before the task starts</h2>
+            <p className="section-lede">
+              Each MCP server sends its tool names, descriptions and schemas with every request. On one example setup
+              that is {formatTokens(TOKENS.all)} tokens. Behind the router it is {formatTokens(TOKENS.routed)}.
+              <NoteRef n={1} first />
             </p>
-          ))}
-        </section>
-
-        <section id="why" className="section">
-          <div className="lead">
-            <header className="section-head reveal">
-              <h2>Your context is spent before the task starts</h2>
-              <p>
-                Agents get better with more tools, until the tool list itself becomes the problem. Three things fill a
-                prompt that the task never asked for.
-              </p>
-            </header>
-            <div className="panel reveal">
-              <Meter />
-            </div>
+            <ul className="costs">
+              {COSTS.map((item) => (
+                <li key={item.title}>
+                  <strong>{item.title}</strong> {item.body}
+                </li>
+              ))}
+            </ul>
           </div>
-          <div className="trio">
-            {PROBLEMS.map((item) => (
-              <article key={item.title} className="reveal">
-                <h3>{item.title}</h3>
-                <p>{item.body}</p>
-              </article>
-            ))}
+          <div className="cost-figure reveal">
+            <Meter />
           </div>
         </section>
 
-        <section id="features" className="section">
+        <section id="how" className="section how">
           <header className="section-head reveal">
-            <h2>Everything your agent can reach, behind one search</h2>
-            <p>
-              autorouter indexes the tools, prompts and resources of every MCP server you have, plus your skills and
-              plugin commands. The model asks for what it needs and gets it.
+            <h2>How a call works</h2>
+            <p className="section-lede">
+              Three steps the first time a tool is needed. After that it is in your tool list, and the router steps
+              aside.
             </p>
           </header>
-
-          <div className="bento">
-            <article className="card wide reveal">
-              <div className="card-text">
-                <h3>Search in plain language</h3>
-                <p>
-                  The model describes the job and gets back a few ranked candidates. Ranking is BM25 over every
-                  capability, optional embeddings, then a rerank by the cheapest model in the harness you are signed
-                  in to.
-                </p>
-              </div>
-              <div className="demo">
-                <p className="demo-query">
-                  <span>Search</span>
-                  inspect recent deployment errors
-                </p>
-                <ol className="demo-hits">
-                  {HITS.map((hit) => (
-                    <li key={hit.id}>
-                      <code>{hit.id}</code>
-                      <span className="tag">{hit.kind}</span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-            </article>
-
-            <article className="card narrow reveal">
-              <div className="card-text">
-                <h3>Tools you use become real tools</h3>
-                <p>
-                  After its first successful call a tool is promoted into your tool list. From then on it is an
-                  ordinary call under its real name, and the router is out of the path.
-                  <NoteRef n={4} first />
-                </p>
-              </div>
-              <div className="demo">
-                <p className="demo-title">Your tool list</p>
-                <ul className="demo-tools">
-                  <li>
-                    <code>find_capabilities</code>
-                  </li>
-                  <li>
-                    <code>describe_capability</code>
-                  </li>
-                  <li>
-                    <code>call_capability</code>
-                  </li>
-                  <li className="promoted">
-                    <code>get_logs</code>
-                    <span className="tag">promoted</span>
-                  </li>
-                </ul>
-              </div>
-            </article>
-
-            {FEATURES.map((feature) => (
-              <article key={feature.title} className="card third reveal">
-                <Glyph on={feature.glyph} />
-                <h3>{feature.title}</h3>
-                <p>
-                  <Rich text={feature.body} />
-                </p>
-              </article>
-            ))}
-
-            <article className="card narrow reveal">
-              <div className="card-text">
-                <h3>Large results stay out of context</h3>
-                <p>
-                  A result over 3,000 tokens is saved to a file, and the model gets a card with the fields, a sample
-                  and how to query it. Nothing is re-read on every later turn.
-                </p>
-              </div>
-              <pre>
-                <code>
-                  <span className="fn">[supabase/execute_sql]</span>
-                  {"\n~65,660 tokens — saved to a file\ninstead of inlined.\n"}
-                  <span className="dim">{"fields: id  email  plan  created_at"}</span>
-                </code>
-              </pre>
-            </article>
-
-            <article className="card wide reveal">
-              <div className="card-text">
-                <h3>Measure before you believe it</h3>
-                <p>
-                  <code>autorouter doctor</code> reports what your setup costs with and without the router, per
-                  client. <code>autorouter audit</code> reads your Claude Code transcripts and shows what actually
-                  filled each session.
-                  <NoteRef n={1} />
-                </p>
-              </div>
-              <pre>
-                <code>
-                  <span className="dim">## Context cost</span>
-                  {"\n  exposing everything: ~87,524 tokens\n  router surface:      ~752 tokens\n  best case:           "}
-                  <span className="fn">~86,772 tokens saved (99%)</span>
-                </code>
-              </pre>
-            </article>
-
-            {MORE_FEATURES.map((feature) => (
-              <article key={feature.title} className="card third reveal">
-                <Glyph on={feature.glyph} />
-                <h3>{feature.title}</h3>
-                <p>
-                  <Rich text={feature.body} />
-                </p>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section id="how" className="section split band">
-          <div className="split-text reveal">
-            <h2>How a call goes</h2>
-            <p>Three steps the first time. After that the tool is in your list, and the router steps aside.</p>
-          </div>
           <ol className="steps">
-            <li className="reveal">
-              <h3>The model searches</h3>
-              <p>It says what it needs in plain language and gets back a few ranked candidates.</p>
-              <pre>
-                <code>
-                  <span className="fn">find_capabilities</span>
-                  {'({\n  query: "inspect recent deployment errors"\n})\n'}
-                  {HITS.map((hit, i) => (
-                    <span key={hit.id} className="hit">
-                      {`  ${hit.id.padEnd(31)}`}
-                      <span className="dim">{hit.kind}</span>
-                      {i < HITS.length - 1 ? "\n" : ""}
-                    </span>
-                  ))}
-                </code>
-              </pre>
-            </li>
-            <li className="reveal">
-              <h3>It reads the real schema</h3>
-              <p>The full description and input schema, so every argument is named and typed before the call.</p>
-              <pre>
-                <code>
-                  <span className="fn">describe_capability</span>
-                  {'({ id: "mcp:deployments/get_logs" })'}
-                </code>
-              </pre>
-            </li>
-            <li className="reveal">
-              <h3>It calls the tool</h3>
-              <p>
-                The router runs it on the server that owns it, starting that server only now. Where the client
-                supports it, the tool is then promoted to your tool list.
-                <NoteRef n={4} />
-              </p>
-              <pre>
-                <code>
-                  <span className="fn">call_capability</span>
-                  {'({\n  id: "mcp:deployments/get_logs",\n  arguments: { lines: 50 }\n})'}
-                </code>
-              </pre>
-            </li>
+            {STEPS.map((step) => (
+              <li key={step.title} className="reveal">
+                <h3>{step.title}</h3>
+                <p>
+                  {step.body}
+                  {step.note && <NoteRef n={step.note} first />}
+                </p>
+                <pre>
+                  <code>{step.code}</code>
+                </pre>
+              </li>
+            ))}
           </ol>
         </section>
 
-        <section id="get-started" className="section split">
-          <div className="split-text reveal">
-            <h2>Set up in three commands</h2>
-            <p>
-              A one-time move of what you already have. Servers you add later go behind the router on their own.
+        <section id="features" className="section features">
+          <header className="section-head reveal">
+            <h2>Everything your agent can reach, behind one search</h2>
+            <p className="section-lede">
+              autorouter indexes the tools, prompts and resources of every MCP server you have, plus your skills and
+              plugin commands.
             </p>
-            <ul className="checks">
-              <li>Every change is backed up before it is written</li>
-              <li>
-                <code>--dry-run</code> previews the move and changes nothing
+          </header>
+          <ul className="feature-list">
+            {FEATURES.map((feature) => (
+              <li key={feature.title} className="reveal">
+                <h3>{feature.title}</h3>
+                <p>
+                  <Rich text={feature.body} />
+                  {feature.note && <NoteRef n={feature.note} first={!feature.repeat} />}
+                </p>
               </li>
-              <li>
-                <code>autorouter restore</code> puts it all back
-              </li>
-              <li>Needs Node 18 or later</li>
-            </ul>
+            ))}
+          </ul>
+        </section>
+
+        <section id="safety" className="section safety">
+          <div className="safety-text reveal">
+            <h2>Safe to try on the setup you have</h2>
+            <p className="section-lede">
+              Adopting moves your servers out of each client&rsquo;s config and into the router&rsquo;s. You can see the
+              change first and take it back at any time.
+            </p>
+            <dl className="safeguards">
+              {SAFEGUARDS.map((item) => (
+                <div key={item.title}>
+                  <dt>{item.title}</dt>
+                  <dd>
+                    <Rich text={item.body} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
           </div>
-          <div className="reveal">
-            <Quickstart />
-            <p className="fine after">
-              Then run <code>autorouter doctor</code> to see what you saved.{" "}
-              <a href="/docs/getting-started">Read the docs</a>
+          <div className="safety-figure reveal">
+            <pre className="night">
+              <code>
+                <span className="dim"># See what would change. Nothing is written.</span>
+                {"\nautorouter adopt --target claude --dry-run\n\n"}
+                <span className="dim"># Move servers, skills and plugins behind the router.</span>
+                {"\n"}
+                <span className="dim"># Every file is backed up first.</span>
+                {"\nautorouter adopt --target claude\n\n"}
+                <span className="dim"># Put everything back, byte for byte.</span>
+                {"\nautorouter restore --target claude"}
+              </code>
+            </pre>
+            <p className="fine">
+              The code is on <a href={SITE.repo}>GitHub</a> under the MIT licence. Security reports go to the{" "}
+              <a href={`${SITE.repo}/blob/main/SECURITY.md`}>security policy</a>.
             </p>
           </div>
         </section>
 
-        <section id="compatibility" className="section band">
+        <section id="get-started" className="section start">
+          <header className="section-head reveal">
+            <h2>Set up in three commands</h2>
+            <p className="section-lede">
+              A one-time move of what you already have. Servers you add later go behind the router on their own.
+            </p>
+          </header>
+          <div className="start-figure reveal">
+            <Quickstart />
+            <ul className="checks">
+              <li>Needs Node 18 or later</li>
+              <li>
+                <code>--dry-run</code> previews the move
+              </li>
+              <li>
+                <code>autorouter restore</code> undoes it
+              </li>
+              <li>
+                Then <code>autorouter doctor</code> shows what you saved
+              </li>
+            </ul>
+            <p className="fine">
+              Step by step, with every client: <a href="/docs/getting-started">the getting started guide</a>.
+            </p>
+          </div>
+        </section>
+
+        <section id="compatibility" className="section compat">
           <header className="section-head reveal">
             <h2>Works with the agents you already use</h2>
-            <p>Your existing server configs are imported, not duplicated, from each client you have installed.</p>
+            <p className="section-lede">
+              Your existing server configs are imported from each client you have installed.
+            </p>
           </header>
-          <div className="trio cards">
-            <article className="card reveal">
-              <h3>One-command setup</h3>
+          <div className="compat-grid reveal">
+            <div>
+              <h3>Set up with one command</h3>
               <p>
                 <code>init</code> and <code>adopt</code> write the config for you.
               </p>
@@ -444,10 +392,10 @@ export default function Home() {
                   </li>
                 ))}
               </ul>
-            </article>
-            <article className="card reveal">
-              <h3>Tool promotion</h3>
-              <p>Used tools join your tool list under their real names.</p>
+            </div>
+            <div>
+              <h3>Used tools join the tool list</h3>
+              <p>Promoted tools are called under their real names.</p>
               <ul className="names">
                 <li>
                   <Logo path={logos.claude} />
@@ -462,9 +410,9 @@ export default function Home() {
                   opencode
                 </li>
               </ul>
-            </article>
-            <article className="card reveal">
-              <h3>Any MCP client</h3>
+            </div>
+            <div>
+              <h3>Any other MCP client</h3>
               <p>Search, describe and call work over standard MCP.</p>
               <ul className="names">
                 <li>
@@ -480,20 +428,22 @@ export default function Home() {
                   Vercel AI SDK
                 </li>
               </ul>
-            </article>
+            </div>
           </div>
         </section>
 
-        <section id="pricing" className="section">
-          <header className="section-head reveal">
+        <section id="pricing" className="section pricing">
+          <header className="pricing-head reveal">
             <h2>Free and open source</h2>
-            <p>The router runs on your machine and costs nothing. A hosted version for teams is coming soon.</p>
+            <p className="section-lede">
+              The router runs on your machine and costs nothing. A hosted version for teams is planned.
+            </p>
           </header>
           <div className="plans">
             <article className="plan featured reveal">
               <h3>Local</h3>
               <p className="price">
-                <strong>$0</strong> forever
+                <strong>$0</strong>
               </p>
               <p>Everything on this page, MIT licensed.</p>
               <ul className="checks">
@@ -512,9 +462,9 @@ export default function Home() {
             <article className="plan reveal">
               <h3>Cloud</h3>
               <p className="price">
-                <strong>Coming soon</strong> for teams
+                <strong>Planned</strong>
               </p>
-              <p>One hosted endpoint for clients that cannot run a local process.</p>
+              <p>One hosted address for clients that cannot run a local process.</p>
               <ul className="checks">
                 <li>A remote MCP address for web, mobile and CI agents</li>
                 <li>Sign in to each server once, on every device</li>
@@ -530,8 +480,8 @@ export default function Home() {
           {SITE.donate.url && (
             <div className="support reveal">
               <p>
-                autorouter is free, and donations pay for the time to build it. Payment is handled by Stripe, and you
-                choose the amount.
+                autorouter is free. Donations pay for the time to build it. Stripe handles the payment, and you choose
+                the amount.
               </p>
               <a className="btn btn-ghost" href={SITE.donate.url} rel="noopener">
                 Donate
@@ -540,8 +490,8 @@ export default function Home() {
           )}
         </section>
 
-        <section id="faq" className="section split faq">
-          <div className="split-text reveal">
+        <section id="faq" className="section faq">
+          <div className="faq-head reveal">
             <h2>Questions</h2>
             <p>
               Anything else is in the <a href="/docs">documentation</a>, or ask in{" "}
@@ -563,8 +513,8 @@ export default function Home() {
         </section>
 
         <section className="closing reveal">
-          <h2>Give your context window back to the task</h2>
-          <p>Install the router, adopt what you have, and see the difference in one report.</p>
+          <h2>Try it on the setup you already have</h2>
+          <p>Install it, preview the move with <code>--dry-run</code>, and see the difference in one report.</p>
           <InstallCommand command={SITE.install} />
           <div className="cta-row">
             <a className="btn btn-primary" href="#get-started">

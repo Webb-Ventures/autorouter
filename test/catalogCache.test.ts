@@ -209,7 +209,9 @@ describe("a stale cached catalog is rebuilt once", () => {
       await first.close();
       expect(await count()).toBe(1);
 
-      // Age the cached catalog past its TTL.
+      // Age the cached catalog past its TTL. Hours would have passed, so the
+      // process no longer holds a recent listing it could reuse.
+      (await import("../src/catalog/launches.ts")).resetLaunches();
       const path = catalogPath(dir);
       const cached = JSON.parse(await readFile(path, "utf8"));
       await writeFile(path, JSON.stringify({ ...cached, builtAt: 0 }));
@@ -449,6 +451,34 @@ describe("picking up a change without asking every server again", () => {
         // Forced is the caller saying the servers themselves may have moved.
         await router.refresh({ force: true });
         expect([await lines(a), await lines(b)]).toEqual([3, 2]);
+      } finally {
+        await router.close();
+      }
+    } finally {
+      await cleanup();
+    }
+  }, 60_000);
+
+  test("an edit after an old reindex request still keeps the untouched servers", async () => {
+    // The stamp is recorded as `<stat>#<digest>`; reading it back as a bare
+    // stat made every edit look like a reindex, and each one reconnected to
+    // every server in every router (hp-office, 2026-12-19).
+    const { dir, cleanup } = await sandbox({ import: [] });
+    const [a, b] = [join(dir, "a.log"), join(dir, "b.log")];
+    const logged = (log: string) => ({ ...fake(), env: { FAKE_MCP_LAUNCH_LOG: log } });
+    const write = (servers: Record<string, unknown>) =>
+      rewrite(process.env.AUTOROUTER_CONFIG!, JSON.stringify({ import: [], skillPaths: [], selector: { mode: "off" }, servers }));
+    try {
+      const { Router } = await import("../src/router.ts");
+      const { requestReindex, reindexRequested } = await import("../src/catalog/build.ts");
+      await requestReindex();
+      await write({ first: logged(a) });
+      const router = await Router.create({ cwd: dir, force: true });
+      try {
+        expect(await reindexRequested(router.catalog)).toBe(false);
+        await write({ first: logged(a), second: logged(b) });
+        expect(await router.refresh()).toBe(true);
+        expect([await lines(a), await lines(b)]).toEqual([1, 1]);
       } finally {
         await router.close();
       }
