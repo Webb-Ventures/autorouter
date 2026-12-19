@@ -44,9 +44,14 @@ let installed = false;
 
 /**
  * Makes process.env answer with the current session's values for the session
- * variables, for code that reads it directly and for child processes spawned
- * without an explicit env (which Node builds from process.env). Outside a
- * session it is the process's own environment, unchanged.
+ * variables, for code that reads it directly and for anything that copies it
+ * (`{ ...process.env }`). Outside a session it is the process's own
+ * environment, unchanged.
+ *
+ * A child process sees the session only when it is given a copy: from Node
+ * 24.24 a spawn with no `env` passes the environment Node started with, not
+ * whatever process.env has been replaced by. So every spawn here passes one
+ * (`childEnv()`, or a spread of process.env).
  */
 export function installSessionEnv(): void {
   if (installed) return;
@@ -78,6 +83,15 @@ export function installSessionEnv(): void {
       return Reflect.getOwnPropertyDescriptor(target, key);
     },
   }) as NodeJS.ProcessEnv;
+}
+
+/**
+ * The environment to hand a child process: process.env as the current session
+ * sees it. Pass it as `env` rather than leaving `env` out, which on newer Node
+ * gives the child the daemon's own values instead (see installSessionEnv).
+ */
+export function childEnv(): NodeJS.ProcessEnv {
+  return { ...process.env };
 }
 
 /** Keeps only the session variables, as strings. Anything else a relay sent is ignored. */

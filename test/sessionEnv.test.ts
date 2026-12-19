@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { envIdentity, installSessionEnv, sessionEnvFrom, withSessionEnv } from "../src/util/env.ts";
+import { childEnv, envIdentity, installSessionEnv, sessionEnvFrom, withSessionEnv } from "../src/util/env.ts";
+import { run } from "../src/util/proc.ts";
 
 describe("a daemon session's environment", () => {
   installSessionEnv();
@@ -24,13 +25,20 @@ describe("a daemon session's environment", () => {
     }
   });
 
-  test("a child process started in a session inherits the session's values", () => {
-    const seen = withSessionEnv({ CLAUDE_CONFIG_DIR: "/x" }, () =>
-      execFileSync(process.execPath, ["-e", "process.stdout.write(process.env.CLAUDE_CONFIG_DIR ?? '')"], {
-        encoding: "utf8",
-      }),
+  const printConfigDir = ["-e", "process.stdout.write(process.env.CLAUDE_CONFIG_DIR ?? '')"];
+
+  test("a child process started in a session inherits the session's values", async () => {
+    // run() with no env of its own: the case Node 24.24 started answering with
+    // the daemon's original environment.
+    const seen = await withSessionEnv({ CLAUDE_CONFIG_DIR: "/x" }, () => run(process.execPath, printConfigDir));
+    expect(seen.stdout).toBe("/x");
+  });
+
+  test("childEnv() carries the session's values to any spawn", () => {
+    const seen = withSessionEnv({ CLAUDE_CONFIG_DIR: "/z" }, () =>
+      execFileSync(process.execPath, printConfigDir, { encoding: "utf8", env: childEnv() }),
     );
-    expect(seen).toBe("/x");
+    expect(seen).toBe("/z");
   });
 
   test("the state follows async work the session starts", async () => {
