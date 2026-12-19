@@ -152,6 +152,31 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
     );
   }, 120_000);
 
+  test("a second Claude install shares the daemon but not the downstream server", async () => {
+    // hp-office ran a daemon per CLAUDE_CONFIG_DIR, each with its own copy of
+    // every server. The install now travels in the hello instead.
+    const install = join(dir, "claude-bts");
+    await mkdir(install, { recursive: true });
+    const other = { CLAUDE_CONFIG_DIR: install };
+    expect(execFileSync(relay, ["--socket"], { env: sessionEnv("alpha", other), encoding: "utf8" }).trim()).toBe(socket);
+
+    const c = await session("alpha", relay, other);
+    const [before] = await daemonPids();
+    expect(before).toBeDefined();
+    expect(text(await c.callTool({ name: "find_capabilities", arguments: { query: "run a sql query" } }))).toContain(
+      "run_sql_query",
+    );
+    const res = await c.callTool({ name: "call_capability", arguments: { id: "mcp:fake/list_backups" } });
+    expect(res.isError).not.toBe(true);
+    expect(await daemonPids()).toEqual([before]);
+
+    // The server it called was started for that install, not handed the
+    // connection the sessions without one hold.
+    const launches = (await readFile(launchLog, "utf8")).trim().split("\n");
+    expect(launches.filter((line) => line === `launch ${install}`).length).toBeGreaterThanOrEqual(1);
+    expect(launches.filter((line) => line === "launch").length).toBeGreaterThanOrEqual(2);
+  }, 120_000);
+
   test("a relay installed too deep for a socket path keeps its socket under /tmp", async () => {
     // sun_path holds 104 bytes on macOS and 108 on Linux.
     const deep = join(dir, "d".repeat(60), "e".repeat(40), ".autorouter", "bin");
@@ -174,30 +199,6 @@ describe.skipIf(!runnable)("one daemon for every session", () => {
       await sleep(300);
       await rm(`${deepSocket}.log`, { force: true });
     }
-  }, 120_000);
-
-  test("a second Claude install shares the daemon but not the downstream server", async () => {
-    // hp-office ran a daemon per CLAUDE_CONFIG_DIR, each with its own copy of
-    // every server. The install now travels in the hello instead.
-    const install = join(dir, "claude-bts");
-    await mkdir(install, { recursive: true });
-    const other = { CLAUDE_CONFIG_DIR: install };
-    expect(execFileSync(relay, ["--socket"], { env: sessionEnv("alpha", other), encoding: "utf8" }).trim()).toBe(socket);
-
-    const [before] = await daemonPids();
-    const c = await session("alpha", relay, other);
-    expect(text(await c.callTool({ name: "find_capabilities", arguments: { query: "run a sql query" } }))).toContain(
-      "run_sql_query",
-    );
-    const res = await c.callTool({ name: "call_capability", arguments: { id: "mcp:fake/list_backups" } });
-    expect(res.isError).not.toBe(true);
-    expect(await daemonPids()).toEqual([before]);
-
-    // The server it called was started for that install, not handed the
-    // connection the sessions without one hold.
-    const launches = (await readFile(launchLog, "utf8")).trim().split("\n");
-    expect(launches.filter((line) => line === `launch ${install}`).length).toBeGreaterThanOrEqual(1);
-    expect(launches.filter((line) => line === "launch").length).toBeGreaterThanOrEqual(2);
   }, 120_000);
 
   test("the relay is small", async () => {
