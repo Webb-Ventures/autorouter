@@ -36,7 +36,7 @@ export function Footer({ notes = false }: { notes?: boolean }) {
             <Mark />
             <span>autorouter</span>
           </a>
-          <p>One tool instead of every tool. An open-source MCP router for coding agents.</p>
+          <p>An open-source MCP router for coding agents. Free, local and MIT licensed.</p>
         </div>
         {COLUMNS.map((column) => (
           <nav key={column.title} aria-label={column.title}>

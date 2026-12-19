@@ -96,19 +96,21 @@ describe.skipIf(!built)("the built site", () => {
     expect(text(html)).not.toMatch(/example report/i);
   });
 
-  test("the hero's flow is written into the page in its finished state", async () => {
+  test("the hero's example session is written into the page in its finished state", async () => {
     const html = await read("index.html");
-    const flow = html.match(/<figure class="flow"[\s\S]*?<\/figure>/)?.[0] ?? "";
-    // The README's example: the search finds the tool on the server that is marked as used.
-    expect(flow).toMatch(/<li class="used">[\s\S]*?deployments/);
-    expect(text(flow)).toMatch(/find_capabilities\s*→\s*mcp:deployments\/get_logs/);
-    expect(text(flow)).toMatch(/call_capability\s*→\s*get_logs/);
+    const session = html.match(/<figure class="session"[\s\S]*?<\/figure>/)?.[0] ?? "";
+    // The README's example: the search finds the deployments server's get_logs tool first.
+    expect(text(session)).toMatch(/find_capabilities\s*“inspect recent deployment errors”/);
+    expect(session).toMatch(/<li class="picked"><code>mcp:deployments\/get_logs<\/code>/);
+    expect(text(session)).toMatch(/call_capability\s*→\s*get_logs/);
+    // After its first use the tool is in the prompt itself.
+    expect(session).toMatch(/<li class="promoted"><code>get_logs<\/code>/);
     // Nothing is placed or timed with a style attribute, which the policy would drop.
     expect(html).not.toMatch(/\sstyle="/);
     // The install command comes before the two buttons.
-    const copy = html.match(/<div class="hero-copy">[\s\S]*?<div class="hero-visual">/)![0];
-    expect(copy.indexOf('class="install"')).toBeGreaterThan(-1);
-    expect(copy.indexOf('class="install"')).toBeLessThan(copy.indexOf('class="cta-row"'));
+    const action = html.match(/<div class="hero-action">[\s\S]*?<div class="hero-visual">/)![0];
+    expect(action.indexOf('class="install"')).toBeGreaterThan(-1);
+    expect(action.indexOf('class="install"')).toBeLessThan(action.indexOf('class="cta-row"'));
   });
 
   test("the sitemap, robots file, manifest and images are there", async () => {
