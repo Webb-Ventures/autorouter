@@ -191,7 +191,7 @@ func (r *relay) connect(replay bool) error {
 	r.gen++
 	r.up = newUpstream(rw, r.gen, r.events)
 	if !r.local {
-		hello, _ := json.Marshal(map[string]any{"v": 1, "cwd": workspace(), "pid": os.Getpid(), "relay": version})
+		hello, _ := json.Marshal(map[string]any{"v": 1, "cwd": workspace(), "pid": os.Getpid(), "relay": version, "env": sessionValues()})
 		r.up.send(hello)
 	}
 	if replay && r.initReq != nil {

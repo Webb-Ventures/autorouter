@@ -7,7 +7,7 @@ export const SITE = {
   name: "autorouter",
   url: `https://${CANONICAL_HOST}`,
   title: "autorouter: an MCP router for Claude Code, Codex, Cursor and VS Code",
-  headline: "One tool instead of every tool.",
+  headline: "Connect every MCP server. Load only the tools your agent uses.",
   description:
     "autorouter is an open-source MCP server that keeps a few tools in context and puts every other server, skill and plugin behind one search. For Claude Code, Codex, Cursor, VS Code and Antigravity.",
   install: "npm install -g autorouter-mcp",
@@ -18,7 +18,9 @@ export const SITE = {
   // Donate link anywhere; test/build.test.ts checks whichever state was built.
   // .github/FUNDING.yml carries the same address for the repository's Sponsor button.
   donate: { url: "https://donate.stripe.com/14A8wO4Z32oMfG5f7I5J601" as string },
-  colors: { paper: "#17121f", stage: "#1f1730", ink: "#efe9f7", violet: "#9a7bff", peach: "#ffb48a", rule: "#3a2f4c", muted: "#a79bb8" },
+  // The palette, for what cannot read globals.css: the social image, the manifest and the
+  // browser's theme colour. Keep it in step with :root there.
+  colors: { paper: "#f4f4f1", ink: "#111214", muted: "#5a5d66", rule: "#dcdcd6", accent: "#ef5a1c", night: "#131417" },
 } as const;
 
 /** The social image, for a page that sets its own Open Graph data (which replaces the layout's). */

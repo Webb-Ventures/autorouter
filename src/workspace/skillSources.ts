@@ -553,11 +553,10 @@ export async function updateSkillSources(
   opts: { names?: string[]; force?: boolean; check?: boolean; dueMs?: number } = {},
 ): Promise<SourceReport[] | null> {
   if (!(await exists(manifestPath(scopeDir)))) return [];
-  return await withLock(scopeDir, opts.dueMs === undefined, async () => {
-    const manifest = await readManifest(scopeDir);
-    const wanted = opts.names?.map((n) => n.replace(/^skill:/, ""));
+  const wanted = opts.names?.map((n) => n.replace(/^skill:/, ""));
+  const selected = (manifest: Awaited<ReturnType<typeof readManifest>>) => {
     const now = Date.now();
-    const sources = manifest.sources.filter((s) => {
+    return manifest.sources.filter((s) => {
       if (wanted?.length) {
         return wanted.some((n) => n in s.installed || n === s.label || Object.values(s.installed).some((i) => i.folder === n));
       }
@@ -565,6 +564,14 @@ export async function updateSkillSources(
       if (!s.autoUpdate || isPinned(s)) return false;
       return !s.checkedAt || now - Date.parse(s.checkedAt) >= opts.dueMs;
     });
+  };
+  // The background check asks first, without the lock. Taking it creates and
+  // removes a file in the skill folder, which every running catalog watches:
+  // each session's idle check used to set off a rebuild in every router.
+  if (opts.dueMs !== undefined && !selected(await readManifest(scopeDir)).length) return [];
+  return await withLock(scopeDir, opts.dueMs === undefined, async () => {
+    const manifest = await readManifest(scopeDir);
+    const sources = selected(manifest);
     if (!sources.length) return [];
     const reports = await withContext(scopeDir, manifest, opts, async (ctx) => {
       const out: SourceReport[] = [];

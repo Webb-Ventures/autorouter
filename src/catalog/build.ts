@@ -8,6 +8,7 @@ import { CATALOG_VERSION, matchesPattern } from "./types.ts";
 import { collectSkills } from "./providers/skills.ts";
 import { collectPluginAssets } from "./providers/plugins.ts";
 import { connect, enumerateServer } from "./providers/mcp.ts";
+import { enumerateShared } from "./launches.ts";
 import { cacheDir, claudeInstall, claudeSettingsPath, stripJsonComments, type ClaudeInstall } from "../util/paths.ts";
 import { ensureDir, readText, writeText } from "../util/fs.ts";
 import { authHint, authPath } from "../config/oauth.ts";
@@ -59,6 +60,12 @@ export type BuildOptions = {
    * it was before.
    */
   previous?: { catalog: Catalog; servers: ServerEntry[] };
+  /**
+   * Every server is asked again: a forced refresh or a reindex. Without it a
+   * server another build in this process listed moments ago, or one backing
+   * off after failing, is not launched (catalog/launches.ts).
+   */
+  force?: boolean;
 };
 
 /**
@@ -74,12 +81,11 @@ export function reindexStampPath(): string {
 /** True when a reindex was asked for since `catalog` was built. */
 export async function reindexRequested(catalog: Catalog): Promise<boolean> {
   const stamp = reindexStampPath();
-  let now = "missing";
-  try {
-    const s = await stat(stamp);
-    now = `${s.mtimeMs}:${s.size}`;
-  } catch {}
-  return (catalog.sources[stamp] ?? "missing") !== now;
+  const recorded = catalog.sources[stamp] ?? "missing";
+  // Measured the way the catalog recorded it (`<stat>#<digest>`). Comparing a
+  // bare stat with that never matched once a stamp existed, so every rebuild a
+  // file change set off counted as a reindex and reconnected to every server.
+  return !sameSource(recorded, await fileFingerprint(stamp, recorded));
 }
 
 /** Marks every catalog stale, in this process and in every running router. */
@@ -144,6 +150,10 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
     ...resolved.sources,
   ];
   const kept = await unchangedServers(servers, opts.previous);
+  const restarted = await readRestarts();
+  // What another build listed before a reindex was asked for is not an answer
+  // to it, nor is a failure from before it a reason to wait.
+  const reindexAt = (await stat(reindexStampPath()).catch(() => null))?.mtimeMs ?? 0;
 
   // A grant is a real input to the catalog: an unauthorized server contributes
   // zero capabilities, so obtaining a token changes the result as surely as
@@ -174,16 +184,27 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
       servers.map(async (entry) => {
         const reused = reusable(entry, opts.reuse) ?? kept.get(entry.name);
         if (reused) return { entry, caps: reused };
-        let client;
         try {
-          client = await connect(entry);
-          return { entry, caps: await enumerateServer(entry, client) };
+          // Shared with every other build in this process, and backed off
+          // when it keeps failing: see catalog/launches.ts.
+          const caps = await enumerateShared(
+            entry,
+            async () => {
+              let client;
+              try {
+                client = await connect(entry);
+                return await enumerateServer(entry, client);
+              } finally {
+                try {
+                  await client?.close();
+                } catch {}
+              }
+            },
+            { force: opts.force, since: Math.max(restarted[entry.name] ?? 0, reindexAt) },
+          );
+          return { entry, caps };
         } catch (err) {
           return { entry, error: authHint(entry.name, err, entry.transport === "http" ? entry.oauth : undefined) };
-        } finally {
-          try {
-            await client?.close();
-          } catch {}
         }
       }),
     ),
@@ -631,7 +652,7 @@ export async function getCatalog(
       return { catalog: cached, rebuilding };
     }
   }
-  const fresh = await buildCatalog(resolved, { reuse: opts.reuse });
+  const fresh = await buildCatalog(resolved, { reuse: opts.reuse, force: opts.force });
   await saveCatalog(fresh);
   return { catalog: fresh, rebuilding: null };
 }

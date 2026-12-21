@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -200,6 +200,17 @@ describe("skills from a git repository", () => {
     const listed = await listOwnSkills(await skillScope(null));
     expect(listed.every((s) => s.autoUpdate === false)).toBe(true);
     expect(await updateSkillSources(await shared(), { dueMs: 0 })).toEqual([]);
+  });
+
+  test("a background check with nothing due does not touch the skill folder", async () => {
+    // Every catalog fingerprints the folder by its stat. A lock file created
+    // and removed there on each idle check rebuilt every router in a daemon.
+    await runSkillAdd([url]);
+    const dir = await shared();
+    const before = (await stat(dir)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await updateSkillSources(dir, { dueMs: 3_600_000 })).toEqual([]);
+    expect((await stat(dir)).mtimeMs).toBe(before);
   });
 
   test("a name already taken by another skill is left alone without --force", async () => {

@@ -43,12 +43,12 @@ test("the corners are clear and the middle square is the kept one", async () => 
   const pixels = rows(images(await here("../public/favicon.ico"))[1]!.png);
   const at = (x: number, y: number) => [...pixels.subarray(y * 129 + 1 + x * 4, y * 129 + 5 + x * 4)];
   expect(at(0, 0)[3]).toBe(0);
-  expect(at(16, 16)).toEqual([0xff, 0xb4, 0x8a, 0xff]);
-  expect(at(7, 7)).toEqual([0x55, 0x45, 0x6f, 0xff]);
-  expect(at(12, 2)).toEqual([0x23, 0x1a, 0x31, 0xff]);
+  expect(at(16, 16)).toEqual([0xef, 0x5a, 0x1c, 0xff]);
+  expect(at(7, 7)).toEqual([0x45, 0x48, 0x50, 0xff]);
+  expect(at(12, 2)).toEqual([0x13, 0x14, 0x17, 0xff]);
 });
 
 test("the SVG icon has the same three colours", async () => {
   const svg = (await here("../public/icon.svg")).toString();
-  for (const colour of ["#231a31", "#55456f", "#ffb48a"]) expect(svg).toContain(colour);
+  for (const colour of ["#131417", "#454850", "#ef5a1c"]) expect(svg).toContain(colour);
 });

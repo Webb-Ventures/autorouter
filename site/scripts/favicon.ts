@@ -11,9 +11,9 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
-const STAGE = [0x23, 0x1a, 0x31] as const; // #231a31, the icon's ground
-const EMPTY = [0x55, 0x45, 0x6f] as const; // #55456f, the eight squares
-const KEPT = [0xff, 0xb4, 0x8a] as const; // #ffb48a, the one in the middle
+const STAGE = [0x13, 0x14, 0x17] as const; // #131417, the icon's ground
+const EMPTY = [0x45, 0x48, 0x50] as const; // #454850, the eight squares
+const KEPT = [0xef, 0x5a, 0x1c] as const; // #ef5a1c, the one in the middle
 
 /** Per size: the corner radius, the squares' side, and where the three columns start. */
 export const SIZES = [

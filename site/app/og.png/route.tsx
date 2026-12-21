@@ -4,10 +4,10 @@ import { SITE } from "@/lib/site";
 // The image shown when the page is shared. Drawn once, at build time, as out/og.png.
 export const dynamic = "force-static";
 
-const { paper, ink, peach, rule, muted } = SITE.colors;
-const COLS = 30;
-const ROWS = 2;
-const KEPT = 3;
+const { paper, ink, accent, rule, muted, night } = SITE.colors;
+
+// The search the home page shows, at a size that still reads in a feed.
+const HITS = ["mcp:deployments/get_logs", "mcp:monitoring/search_events", "skill:incident-triage"];
 
 export function GET() {
   return new ImageResponse(
@@ -19,40 +19,47 @@ export function GET() {
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          padding: 72,
+          padding: 64,
           background: paper,
           color: ink,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 18, fontSize: 34 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", width: 46, gap: 5 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 16, fontSize: 32, fontWeight: 600 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", width: 40, gap: 4 }}>
             {Array.from({ length: 9 }, (_, i) => (
-              <div key={i} style={{ width: 12, height: 12, background: i === 4 ? peach : rule }} />
+              <div key={i} style={{ width: 10, height: 10, background: i === 4 ? accent : rule }} />
             ))}
           </div>
           {SITE.name}
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-          <div style={{ fontSize: 92, lineHeight: 1, letterSpacing: -3 }}>{SITE.headline}</div>
-          <div style={{ fontSize: 32, lineHeight: 1.35, color: muted, maxWidth: 940 }}>
-            An MCP server that keeps a handful of tools in context and puts everything else behind a search.
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div style={{ fontSize: 68, lineHeight: 1.05, letterSpacing: -2, maxWidth: 1000 }}>{SITE.headline}</div>
+          <div style={{ fontSize: 28, lineHeight: 1.35, color: muted, maxWidth: 960 }}>
+            An open-source MCP router for Claude Code, Codex, Cursor, VS Code and Antigravity.
           </div>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {Array.from({ length: COLS * ROWS }, (_, i) => (
-            <div
-              key={i}
-              style={{
-                width: 29,
-                height: 29,
-                borderRadius: 3,
-                background: i < KEPT ? peach : "transparent",
-                border: i < KEPT ? "none" : `2px solid ${rule}`,
-              }}
-            />
-          ))}
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            padding: "24px 28px",
+            borderRadius: 14,
+            background: night,
+            color: "#e9e9e4",
+            fontSize: 24,
+          }}
+        >
+          <div style={{ display: "flex", color: "#9a9ca3" }}>find_capabilities “inspect recent deployment errors”</div>
+          <div style={{ display: "flex", gap: 40 }}>
+            {HITS.map((hit, i) => (
+              <div key={hit} style={{ display: "flex", color: i === 0 ? accent : "#e9e9e4" }}>
+                {hit}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     ),
