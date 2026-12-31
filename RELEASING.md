@@ -138,9 +138,9 @@ afterwards, or the next release brings the bug back.
 
 That push starts two workflows:
 
-- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release. It runs
-  the tests and build *before* publishing anything, because npm versions and git tags are
-  immutable once out. **It asks for no approval**: the merge is the decision.
+- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release. It waits
+  for CI to pass on the commit, and builds, *before* publishing anything, because npm versions
+  and git tags are immutable once out. **It asks for no approval**: the merge is the decision.
 - **`deploy.yml`**: the production Pulumi stack and the page at autorouter.dev, when the site,
   its infrastructure or the lockfile changed. It waits for a reviewer. The release pull request
   gets the stack's plan as a comment before anything is merged (`infra/pulumi/README.md`,
@@ -148,6 +148,13 @@ That push starts two workflows:
 
 Neither starts from `staging`, a pull request or a tag, and every job checks that it is on
 `main`, so a run started by hand from another branch does nothing.
+
+**The tests don't run again.** CI records each source tree that passes every check, and skips
+its tests on a tree that already has (`.github/scripts/ci-gate.mjs`). A release holds what
+`staging` held, which its pull requests tested, so the release pull request and the merge
+usually test nothing. A tree nobody tested, such as a hotfix's merge or a pull request merged
+after `staging` moved on, gets every test, and publishing and deploying wait for them. To run
+them anyway: Actions → CI → Run workflow.
 
 **A `main` with nothing new publishes nothing.** `publish.yml` first asks
 `.github/scripts/release-gate.mjs` whether `main` holds anything the latest release doesn't.
@@ -179,7 +186,8 @@ npm install -g autorouter-mcp@dev
   only), no git tag, no GitHub release, nothing sent to the MCP registry.
 - **Only when the package changed.** A push that touches only `site/`, `infra/` or other files
   the tarball isn't built from publishes nothing; the run's summary says which it was.
-- It runs the same typecheck, tests, build and built-CLI tests as a release before publishing.
+- Like a release, it waits for CI to pass on the commit before publishing, and tests nothing
+  itself.
 
 It uses the same trusted publisher as a release (same workflow file, no environment), so
 there is nothing more to set up on npmjs.com. That also means anyone who can push to `staging`

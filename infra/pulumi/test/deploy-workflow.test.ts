@@ -68,7 +68,6 @@ test("every step that runs Pulumi gets every name env.sh requires, from secrets"
 
 test("no secret is in the environment while dependencies install", () => {
   for (const [workflow, name] of [
-    [infra, "checks"],
     [infra, "preview"],
     [infra, "apply"],
     [deploy, "deploy"],
@@ -144,7 +143,10 @@ test("the comment job writes to the pull request and holds no secret or environm
 
 test("the apply is held to the preview's plan, in the stack's -rw environment, from its own branch", () => {
   const apply = job(infra, "apply");
-  expect(apply).toContain("    needs: preview\n");
+  expect(apply).toContain("    needs: [checks, preview]\n");
+  // Started by hand, it waits for CI; called, the caller already has, and "checks" is skipped.
+  expect(job(infra, "checks")).toContain("    if: github.event_name == 'workflow_dispatch' && inputs.apply\n");
+  expect(apply).toContain("(needs.checks.result == 'success' || needs.checks.result == 'skipped')");
   expect(apply).toContain("github.event_name != 'pull_request' && inputs.apply");
   // Production from main, dev from staging, and neither from anywhere else.
   expect(apply).toContain(`((inputs.stack == 'production' && ${MAIN_ONLY})`);
@@ -175,7 +177,7 @@ test("the pushes are deploy.yml's and staging.yml's: infra.yml is called, dispat
 
 // deploy.yml
 
-test("production deploys from main only: checks, then the stack, then the page once approved", () => {
+test("production deploys from main only: CI, then the stack, then the page once approved", () => {
   expect(deploy).toMatch(/^ {2}push:\n {4}branches: \[main\]$/m);
   expect(deploy).not.toMatch(/^ {2}pull_request/m);
   // Nothing of production's starts from staging, by trigger or by any job's own check.
@@ -199,10 +201,14 @@ test("production deploys from main only: checks, then the stack, then the page o
   expect(page).toContain(`https://${DOMAIN}/`);
 });
 
-test("the checks are CI's own, which the workflows may call", () => {
-  expect(job(deploy, "checks")).toContain("uses: ./.github/workflows/ci.yml");
-  expect(job(staging, "checks")).toContain("uses: ./.github/workflows/ci.yml");
-  expect(ci).toMatch(/^ {2}workflow_call:$/m);
+test("the deploys wait for CI's run on the commit instead of testing it again", () => {
+  for (const workflow of [deploy, staging]) {
+    expect(job(workflow, "checks")).toContain("uses: ./.github/workflows/ci-passed.yml");
+    // Called workflows get no more than their caller has; without these the run never starts.
+    for (const name of ["checks", "infra"]) expect(job(workflow, name), name).toContain("      actions: read\n");
+  }
+  // The run they wait for starts on the same pushes.
+  expect(ci).toMatch(/^ {2}push:\n {4}branches: \[staging, main\]$/m);
 });
 
 // staging.yml: the same for the dev stack, from staging. No approval; what it must never do is reach
@@ -218,7 +224,7 @@ test("the staging workflow works on the dev stack and nothing else", () => {
   expect(staging).not.toMatch(/@autorouter\/site run deploy$/m);
 });
 
-test("staging deploys from staging only: checks, then the stack, then the page, then the check from outside", () => {
+test("staging deploys from staging only: CI, then the stack, then the page, then the check from outside", () => {
   expect(staging).toMatch(/^ {2}push:\n {4}branches: \[staging\]$/m);
   expect(staging).not.toMatch(/^ {2}pull_request/m);
   for (const name of ["checks", "infra", "deploy", "verify"]) {

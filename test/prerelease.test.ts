@@ -70,7 +70,7 @@ describe("publish.yml", () => {
   test("the pre-release goes out under the dev tag, from staging only", () => {
     expect(job("changes")).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/staging'");
     const prerelease = job("prerelease");
-    expect(prerelease).toContain("needs: changes");
+    expect(prerelease).toContain("needs: [checks, changes]");
     expect(prerelease).toContain("npm publish --tag dev");
     // Nothing a release does besides npm.
     expect(prerelease).not.toContain("mcp-publisher");
@@ -83,9 +83,9 @@ describe("publish.yml", () => {
 
   test("the release runs for main and never for a push to staging", () => {
     expect(job("prepare")).toContain("    if: github.ref == 'refs/heads/main'\n");
-    for (const name of ["publish", "tag", "release"]) {
-      expect(job(name), name).toMatch(/needs: (prepare|\[prepare, )/);
-    }
+    // "checks" waits for CI on this commit: nothing is published before it passes.
+    expect(job("publish")).toContain("needs: [checks, prepare]");
+    for (const name of ["tag", "release"]) expect(job(name), name).toContain("needs: [prepare, publish");
     // The release's own publish has no dist-tag: it is "latest".
     expect(job("publish")).toMatch(/^ {12}npm publish$/m);
     // The only other `npm publish` is the pre-release's, under "dev".

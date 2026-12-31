@@ -1,32 +1,58 @@
-# Checks pull requests and pushes to staging and main. staging.yml and deploy.yml run the same checks before
-# each deploy (workflow_call).
+# The one place the tests run: on pull requests, and on pushes to staging and main. The deploys
+# and publish.yml wait for this run on their commit (ci-passed.yml) and test nothing themselves.
+#
+# Each source tree is tested once. A full pass records the tree it tested ("record"), and a run
+# on a tree that already has one skips its tests ("tested"; .github/scripts/ci-gate.mjs). So the
+# push a merged pull request makes, the release pull request and the merge into main normally
+# test nothing again. A merge that isn't what its pull request tested, because the base moved,
+# is a new tree and gets every test.
 name: CI
 
 on:
   push:
     branches: [staging, main]
   pull_request:
-  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# github.workflow is the caller's name when staging.yml or deploy.yml calls this, so a deploy's checks and
-# CI's own run on the same push don't cancel each other.
+# A newer push to a pull request replaces its run. A push to staging or main keeps its own: a
+# deploy or a publish of that commit may be waiting for it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+  tested:
+    name: Already tested?
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.gate.outputs.tree }}
+      tested: ${{ steps.gate.outputs.tested }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: gate
+        run: node .github/scripts/ci-gate.mjs tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+  # The branch rules require the five jobs below by name, and a skipped job counts as passed.
+  # Hence two things: they run unless "tested" said not to, so if it breaks they still run; and
+  # the two test jobs are written out, since a skipped matrix never gets its jobs' names.
+  test-linux:
+    name: test (ubuntu-latest)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    steps: &test-steps
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
@@ -75,11 +101,20 @@ jobs:
       - name: Smoke-test the build on Node 20
         run: node dist/cli.js --version
 
+  test-macos:
+    name: test (macos-latest)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    runs-on: macos-latest
+    steps: *test-steps
+
   # The landing page and the Pulumi program are private packages in the pnpm workspace,
   # each with its own dependencies. Neither is part of the published CLI, and their
   # tests (Vitest) are not part of the root suite above.
   site:
     name: site build and test
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -108,6 +143,8 @@ jobs:
 
   infra:
     name: infra typecheck and test
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -133,6 +170,8 @@ jobs:
 
   package:
     name: package contents
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     env:
       AUTOROUTER_REQUIRE_RELAY: "1"
@@ -168,3 +207,22 @@ jobs:
       # verifies against package.json; a mismatch only shows up at release time.
       - name: Check server.json agrees with package.json
         run: node .github/scripts/check-release-metadata.mjs
+
+  # Only after all five ran and passed: skipped with them when any is skipped or fails.
+  record:
+    name: Record the tested tree
+    needs: [tested, test-linux, test-macos, site, infra, package]
+    if: needs.tested.outputs.tree != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TREE: ${{ needs.tested.outputs.tree }}
+    steps:
+      - run: echo "$TREE" > tested-tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-${{ env.TREE }}
+          path: tested-tree.txt
+          # A re-run uploads again under the same name.
+          overwrite: true
+          retention-days: 90
