@@ -30,6 +30,7 @@ import { runStreaming, which } from "./util/proc.ts";
 import { ensureManaged, isManaged, managedLogPath, stopManaged, type ManagedEntry } from "./util/managed.ts";
 import { workspaceRoot } from "./workspace/root.ts";
 import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag } from "./cli/project.ts";
+import { cmdPlugin } from "./cli/plugin.ts";
 import { cmdSkill } from "./cli/skill.ts";
 
 const VERSION = "0.1.0";
@@ -113,6 +114,27 @@ const USAGE = `autorouter — one search tool instead of every tool
   autorouter skill dir                 Print the folder they are kept in
                                        (--project for this project's). A skill
                                        folder put there by hand works the same
+  autorouter plugin marketplace add <source>
+                                       Add a Claude Code plugin marketplace to
+                                       the router: owner/repo (@ref), a git URL
+                                       (#ref), a folder, or the URL of a
+                                       marketplace.json. Also: list, update,
+                                       remove <name>
+  autorouter plugin install <plugin[@marketplace]...>
+                                       Install a plugin from one into the router
+                                       alone, so there is nothing to adopt: its
+                                       MCP servers, skills, commands and agents.
+                                       Starts its servers once and says which
+                                       need a sign-in. --marketplace <source>
+                                       adds that first; --config KEY=VALUE sets
+                                       an option the plugin asks for
+  autorouter plugin update [plugin...] Bring them up to date now (--check only
+                                       reports). Otherwise done in the
+                                       background, as for skills
+  autorouter plugin list               Installed ones; --available for all the
+                                       marketplaces offer
+  autorouter plugin remove <plugin...> Take one out, with the data it saved
+                                       (--keep-data to keep that)
   autorouter install [server...]       Set up every server the router's config
                                        already lists (one copied from another
                                        machine, say): start each once so its
@@ -184,13 +206,17 @@ Options
   --link         skill add: link to the original, so edits to it are seen
   --skill S      skill add <repo>: only these skills from it (comma-separated)
   --ref R        skill add <repo>: branch or tag to follow; a commit pins it
-  --no-update    skill add <repo>: leave it out of the background update check
+  --no-update    skill add <repo>, plugin marketplace add: leave it out of the
+                 background update check
+  --marketplace S  plugin install: add this marketplace first and install from it
+  --config K=V   plugin install: set an option of the plugin; repeat for more
   --restore      skill adopt: put back what the last adoption took from npx skills
   --apply        repair: make the changes (default is a dry run)
   --dry-run      adopt: show what would move, change nothing
                  update: print the upgrade command without running it
   --check        update: report the available version, install nothing
                  skill update: report which repositories have new commits
+                 plugin update: report which plugins have a newer version
   --force        adopt: proceed even if a server is unreachable
                  skill add: replace a skill of the same name
   --keep S       adopt: leave server S registered in the harness (comma-separated)
@@ -346,6 +372,10 @@ async function main(argv: string[]): Promise<number> {
     case "skill":
     case "skills":
       return await cmdSkill(positionals, flags, repeated);
+
+    case "plugin":
+    case "plugins":
+      return await cmdPlugin(positionals, flags, repeated);
 
     case "adopt": {
       const root = projectFlag(flags);
@@ -1260,7 +1290,7 @@ function parseArgs(argv: string[]): {
       // carries the pasted server snippet for `add`. Resolving that by command
       // keeps the flag named the way the vendor docs people copy from name it.
       const boolean =
-        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "off", "offer", "apply", "servers", "link", "install", "restore", "no-update"].includes(name) &&
+        ["raw", "json", "yes", "dry-run", "force", "servers-only", "all-claude-dirs", "read-only", "all-scopes", "list-scopes", "device", "manual", "check", "no-reindex", "no-relay", "off", "offer", "apply", "servers", "link", "install", "restore", "no-update", "available", "keep-data"].includes(name) &&
         !(name === "json" && (command === "add" || command === "set" || command === "edit"));
       if (boolean) {
         flags[name] = true as any;

@@ -3,7 +3,11 @@
 
 export const DOMAIN = "autorouter.dev";
 
-/** The stacks this program knows: production (autorouter.dev) and dev (dev.autorouter.dev). */
+/**
+ * The stacks this program knows: production (autorouter.dev) and dev, which is the staging site
+ * (staging.autorouter.dev). The stack was named when that site was dev.autorouter.dev; its state,
+ * its Worker and the GitHub environments that hold its secrets keep the name.
+ */
 export const STAGES = ["production", "dev"] as const;
 export type Stage = (typeof STAGES)[number];
 
@@ -22,11 +26,11 @@ export function namesFor(stage: Stage) {
   const WEB = {
     worker: prod ? "autorouter-web" : `autorouter-web-${stage}`,
     // One label under the zone, so its universal certificate covers it.
-    hostnames: prod ? [DOMAIN, `www.${DOMAIN}`] : [`${stage}.${DOMAIN}`],
+    hostnames: prod ? [DOMAIN, `www.${DOMAIN}`] : [`staging.${DOMAIN}`],
   };
 
   /**
-   * Dev only: Cloudflare Access on every dev hostname. People sign in as one of mergepond's
+   * Dev only: Cloudflare Access on every hostname of the staging site. People sign in as one of mergepond's
    * staging admins; CI's checks show a service token. Production is public and has none.
    */
   const GATE = prod

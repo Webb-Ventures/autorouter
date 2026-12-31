@@ -7,8 +7,8 @@ uploads the Worker's code.
 | ------------------------------------------------------------------------- | -------------- |
 | `autorouter.dev` and `www.autorouter.dev` as Workers custom domains       | `src/index.ts` |
 | The `autorouter-web` Worker's existence (a placeholder until first deploy) | `src/providers/worker.ts` |
-| Dev: `dev.autorouter.dev` on its own Worker, `autorouter-web-dev`          | `src/index.ts` |
-| Dev: Cloudflare Access in front of `dev.autorouter.dev`                    | `src/index.ts` |
+| Staging: `staging.autorouter.dev` on its own Worker, `autorouter-web-dev`  | `src/index.ts` |
+| Staging: Cloudflare Access in front of `staging.autorouter.dev`            | `src/index.ts` |
 
 `src/names.ts` holds every name the stack and `site/wrangler.jsonc` share, and
 `test/names.test.ts` fails if they drift apart, or if `wrangler.jsonc` starts making routes or
@@ -16,10 +16,15 @@ domains itself.
 
 Two stacks run the same program:
 
-| Stack        | Site                                | Worker               | Deployed from                        |
-| ------------ | ----------------------------------- | -------------------- | ------------------------------------ |
-| `production` | `autorouter.dev`, public            | `autorouter-web`     | a release branch (`release/vX.Y.Z`), approved |
-| `dev`        | `dev.autorouter.dev`, behind Access | `autorouter-web-dev` | `main`                               |
+| Stack        | Site                                    | Worker               | Deployed from      |
+| ------------ | --------------------------------------- | -------------------- | ------------------ |
+| `production` | `autorouter.dev`, public                | `autorouter-web`     | `main`, approved   |
+| `dev`        | `staging.autorouter.dev`, behind Access | `autorouter-web-dev` | `staging`          |
+
+The staging site's stack is called `dev`, and so are its Worker, wrangler's environment and the
+GitHub environments below: it was `dev.autorouter.dev`, deployed from `main`, before there was a
+`staging` branch. Renaming them would mean new state and setting every secret again, for a name
+nobody visiting the site sees.
 
 The scripts work on `production` unless `PULUMI_STACK=dev` is set. Local development needs
 neither: in `site/`, `pnpm dev` runs Next.js and `pnpm preview` serves the built page with
@@ -42,8 +47,8 @@ this repository is public.
    bucket only.
 3. Make Pulumi's API token (My Profile → API Tokens → Create custom token):
    - Zone, autorouter.dev: DNS Edit, Workers Routes Edit
-   - Account: Workers Scripts Edit (and two Access permissions if you want the dev site:
-     "The dev site" below)
+   - Account: Workers Scripts Edit (and two Access permissions if you want the staging site:
+     "The staging site" below)
 4. Copy `.env.example` to `.env` and fill it in.
 5. Set up and preview:
 
@@ -64,10 +69,10 @@ this repository is public.
    gh variable set INFRA_PREVIEW_ON_PULL_REQUEST --body true
    ```
 
-7. Release (`RELEASING.md`): the pull request from `main` into the release branch gets the
+7. Release (`RELEASING.md`): the pull request from `staging` into `main` gets the
    production stack's plan as a comment. Merge it, then approve the **Deploy** run twice: once
    for the apply, having read the plan, and once for the page. It then checks that
-   `https://autorouter.dev` answers. Nothing reaches production from `main` itself.
+   `https://autorouter.dev` answers. Nothing reaches production from `staging` itself.
 
 Between the apply and the page's deploy, both hostnames answer 503 from a placeholder Worker
 that Pulumi uploads (a custom domain needs a Worker to exist). Wrangler's deploy replaces its
@@ -80,55 +85,51 @@ the record in the dashboard first, then run the workflow again.
 
 Three workflows, laid out as BTS's (`bts-backend` and `bts-platform`, `infra.yml`):
 
-- **`infra.yml`** is all of Pulumi in CI: static checks, a read-only preview that saves its
+- **`infra.yml`** is all of Pulumi in CI: a read-only preview that saves its
   plan, and an apply held to that plan. It has no `push` trigger. Pull requests start it, and
   the two below call it.
-- **`dev.yml`** (`main`) calls it for `dev`, then deploys the page and checks it ("The dev
-  site" below).
-- **`deploy.yml`** (`release/v*`) calls it for `production`, then deploys the page.
+- **`staging.yml`** (`staging`) calls it for `dev`, then deploys the page and checks it ("The
+  staging site" below).
+- **`deploy.yml`** (`main`) calls it for `production`, then deploys the page.
 
-**Production changes only from a release branch.** A push to `main` deploys dev and nothing
-else; a pull request deploys nothing. Three things hold that, each on its own:
+**Production changes only from `main`.** A push to `staging` deploys the staging site and
+nothing else; a pull request deploys nothing. Two things hold that, each on its own:
 
-1. `deploy.yml` starts only on a push to `release/v*`, and every job in it checks the branch
-   again, so a run started by hand from another branch does nothing. `infra.yml`'s apply
-   refuses `production` anywhere but a release branch.
-2. The `infra-production-rw` and `production` environments allow only `release/v*`, so a
-   branch's own copy of a workflow gets neither their secrets nor their approval.
-3. A release branch that holds nothing the latest release doesn't deploys nothing
-   (`.github/scripts/release-gate.mjs`): one made by hand at an old commit, or one `main`
-   hasn't been merged into yet.
+1. `deploy.yml` starts only on a push to `main`, and every job in it checks the branch again,
+   so a run started by hand from another branch does nothing. `infra.yml`'s apply refuses
+   `production` anywhere but `main`.
+2. The `infra-production-rw` and `production` environments allow only `main`, so a branch's
+   own copy of a workflow gets neither their secrets nor their approval.
 
 **A pull request** that touches `infra/pulumi/` or the lockfile gets the plan as one comment
-per stack, rewritten on each push: into `main` it is dev's, and into a release branch (the
-pull request that releases, from `main`) it is production's. Pull requests from forks get
+per stack, rewritten on each push: into `staging` it is dev's, and into `main` (the
+pull request that releases, from `staging`) it is production's. Pull requests from forks get
 none: they have no secrets. Until the repository variable `INFRA_PREVIEW_ON_PULL_REQUEST` is
-`true` nothing is previewed and the checks still run.
+`true` nothing is previewed. The type-check and tests are `ci.yml`'s, on every pull request.
 
-**A merge into a release branch** that touches `site/`, `infra/pulumi/` or the lockfile (or
-Actions → Deploy → Run workflow, on that release branch) runs, in order:
+**A merge into `main`** that touches `site/`, `infra/pulumi/` or the lockfile (or
+Actions → Deploy → Run workflow, on `main`) runs, in order:
 
-1. **Anything to release?**: the release gate, above.
-2. **Checks**: all of `ci.yml`, as on a pull request.
-3. **Preview / production**: `pulumi preview --save-plan`, with the plan in the job's summary.
+1. **Checks**: waits for `ci.yml` to pass on the commit. It tests only what no earlier run
+   has (`RELEASING.md`, "What a merge to main does").
+2. **Preview / production**: `pulumi preview --save-plan`, with the plan in the job's summary.
    A plan that deletes or replaces a resource is refused here unless
    `expected-deletions.json` lists it (below).
-4. **Apply / production**, only if the plan changes something: the run waits for one of the
+3. **Apply / production**, only if the plan changes something: the run waits for one of the
    `infra-production-rw` environment's required reviewers (Review deployments, on the run's
    page). Read the plan first. Then `pulumi up --plan` applies exactly that plan; if Cloudflare
    changed in between it fails instead, and running the workflow again makes a new plan.
-5. **Deploy production**: waits for a `production` reviewer, then `wrangler deploy` uploads the
+4. **Deploy production**: waits for a `production` reviewer, then `wrangler deploy` uploads the
    page and the job fetches `https://autorouter.dev`, retrying for a few minutes.
 
 Most releases change only the page, plan no change, and ask for the one approval; a release
 that touches neither the page nor the stack starts no deploy at all. Deploys run one at a time
-and are never cancelled halfway. `publish.yml` runs on the same push and pushes its version
-commit back to the branch with the workflow's own token; a push made with that token starts
-no workflow, so the site is not deployed a second time.
+and are never cancelled halfway. `publish.yml` runs on the same push and pushes nothing
+to a branch, only its tag, so the site is not deployed a second time.
 
 To preview or apply a stack without deploying the page: Actions → Infra → Run workflow, with
-the stack, and `apply` ticked to apply. Production applies from a release branch only and dev
-from `main` only, whatever branch the run is started on.
+the stack, and `apply` ticked to apply. Production applies from `main` only and dev
+from `staging` only, whatever branch the run is started on.
 
 ### Environments
 
@@ -140,11 +141,11 @@ So how far a job reaches is which environment's secrets it gets (Settings → En
 | Environment           | Used by                         | Branches     | Protection         | `CLOUDFLARE_API_TOKEN` |
 | --------------------- | ------------------------------- | ------------ | ------------------ | ---------------------- |
 | `infra-production-ro` | Preview / production            | any          | none               | read                   |
-| `infra-production-rw` | Apply / production              | `release/v*` | required reviewers | edit                   |
+| `infra-production-rw` | Apply / production              | `main`       | required reviewers | edit                   |
 | `infra-dev-ro`        | Preview / dev, and dev's check  | any          | none               | read                   |
-| `infra-dev-rw`        | Apply / dev                     | `main`       | none               | edit                   |
-| `production`          | the page's deploy, `deploy.yml` | `release/v*` | required reviewers | edit                   |
-| `dev`                 | the page's deploy, `dev.yml`    | `main`       | none               | edit                   |
+| `infra-dev-rw`        | Apply / dev                     | `staging`    | none               | edit                   |
+| `production`          | the page's deploy, `deploy.yml` | `main`       | required reviewers | edit                   |
+| `dev`                 | the page's deploy, `staging.yml` | `staging`   | none               | edit                   |
 
 The four `infra-*` environments each hold the same five secrets:
 `PULUMI_STATE_ACCESS_KEY_ID`, `PULUMI_STATE_SECRET_ACCESS_KEY`, `PULUMI_CONFIG_PASSPHRASE`,
@@ -160,7 +161,7 @@ key reaches both.
 `test/deploy-workflow.test.ts` fails if a Pulumi step stops passing a name `scripts/env.sh`
 requires, if the preview moves into a `-rw` environment, if the apply stops being held to the
 preview's plan, if the plan is uploaded unencrypted, or if any job of `deploy.yml` stops
-asking for a release branch. After rotating a token, update `.env` and run the
+asking for `main`. After rotating a token, update `.env` and run the
 `gh secret set` lines from First time again.
 
 To make the environments again, with yourself as the reviewer:
@@ -175,18 +176,19 @@ for env in infra-production-rw production; do
     -f "reviewers[][type]=User" -F "reviewers[][id]=$me" \
     -F "deployment_branch_policy[protected_branches]=false" \
     -F "deployment_branch_policy[custom_branch_policies]=true"
-  gh api --method POST "repos/Webb-Ventures/autorouter/environments/$env/deployment-branch-policies" -f 'name=release/v*'
+  gh api --method POST "repos/Webb-Ventures/autorouter/environments/$env/deployment-branch-policies" -f name=main
 done
 for env in infra-dev-rw dev; do
   gh api --method PUT "repos/Webb-Ventures/autorouter/environments/$env" \
     -F "deployment_branch_policy[protected_branches]=false" \
     -F "deployment_branch_policy[custom_branch_policies]=true"
-  gh api --method POST "repos/Webb-Ventures/autorouter/environments/$env/deployment-branch-policies" -f name=main
+  gh api --method POST "repos/Webb-Ventures/autorouter/environments/$env/deployment-branch-policies" -f name=staging
 done
 ```
 
 An environment that already has a policy for another branch keeps it: delete that one in
-Settings → Environments (the `production` environment was first made with `main`).
+Settings → Environments. (Before there was a `staging` branch, production's were `release/v*`
+and dev's were `main`.)
 
 ### The plan
 
@@ -212,12 +214,12 @@ being made of the account id. So the plan goes from the preview to the apply enc
 `PULUMI_CONFIG_PASSPHRASE`, the comment is written from a list of URNs and operations, and
 anything shaped like a Cloudflare id is taken out of the diff before it is posted.
 
-## The dev site
+## The staging site
 
-`dev.autorouter.dev` is the same page, built from `main`, on its own Worker.
+`staging.autorouter.dev` is the same page, built from `staging`, on its own Worker.
 Cloudflare Access sits in front of the hostname: mergepond's staging admins sign in through
 Access, and nobody else reaches the Worker. The stack makes the
-Access application before the hostname, so the hostname never answers without it. The dev
+Access application before the hostname, so the hostname never answers without it. The staging
 Worker has no `workers.dev` or preview address, which would be a way around Access, and it
 asks not to be indexed (`X-Robots-Tag`, and a `robots.txt` that disallows everything).
 
@@ -232,10 +234,10 @@ Set it up once:
    PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh
    ```
 
-   Commit the `Pulumi.dev.yaml` it writes. Until it is committed the dev workflow deploys
+   Commit the `Pulumi.dev.yaml` it writes. Until it is committed the staging workflow deploys
    nothing and says so.
 
-3. Give dev's three environments the same values ("Deploying from CI" above):
+3. Give its three environments the same values ("Deploying from CI" above):
 
    ```bash
    gh secret set --env infra-dev-ro --env-file infra/pulumi/.env
@@ -243,14 +245,14 @@ Set it up once:
    gh secret set --env dev --env-file infra/pulumi/.env
    ```
 
-`.github/workflows/dev.yml` and `infra.yml` then do the rest:
+`.github/workflows/staging.yml` and `infra.yml` then do the rest:
 
-- **A pull request into `main`** that touches `infra/pulumi/` gets the dev stack's plan,
+- **A pull request into `staging`** that touches `infra/pulumi/` gets the dev stack's plan,
   as a comment.
-- **A merge to `main`** that touches `site/`, `infra/pulumi/` or the lockfile runs `ci.yml`,
-  previews the dev stack and applies that plan, deploys the page to `autorouter-web-dev`, and
+- **A merge to `staging`** that touches `site/`, `infra/pulumi/` or the lockfile waits
+  for `ci.yml`, previews the dev stack and applies that plan, deploys the page to `autorouter-web-dev`, and
   runs `scripts/check-dev.sh`: a request without a token must not get the page, and one with
-  the stack's CI service token must get it, with the no-index header. No approval: it is dev.
+  the stack's CI service token must get it, with the no-index header. No approval: it is staging.
 
 The CI token is made by the stack and read from its outputs (`ciAccessClientId`,
 `ciAccessClientSecret`), so it is never stored in GitHub. It lasts a year
@@ -265,10 +267,10 @@ if the policy is renamed, removed, or no longer an "allow" policy. To give this 
 list instead, make a policy here and attach that. The CI token has its own policy: mergepond's
 machines policy would let mergepond's tokens in.
 
-`test/stacks.test.ts` fails if production gains an Access resource, if dev's hostname stops
+`test/stacks.test.ts` fails if production gains an Access resource, if staging's hostname stops
 depending on its gate, or if the application gets a policy other than those two.
 
-Dev's environments have no reviewers, and pull requests into `main` from this
+Its environments have no reviewers, and pull requests into `staging` from this
 repository's branches run with `infra-dev-ro`'s secrets. They hold the same token and state
 key as production's unless you give them their own: a token limited to what dev needs is
 safer, though both stacks' state is in the one bucket, so the state key reaches both either way.

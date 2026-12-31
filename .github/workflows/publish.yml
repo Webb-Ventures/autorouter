@@ -1,121 +1,83 @@
 # Two things, in one file because npm's trusted publisher names a single workflow file:
-# - a push to release/vX.Y.Z publishes that version to npm and the MCP registry, tags it and
-#   cuts a GitHub release (prepare, publish, tag, release);
-# - a push to main that changes the package publishes a pre-release build to npm under
-#   the "dev" tag, and nothing else (changes, prerelease).
-# RELEASING.md describes both. Nothing but that "dev" build leaves main: a release, the site
-# included (deploy.yml), goes out from a release branch alone.
+# - a push to main (the release pull request, staging into main, merged) publishes the next
+#   version to npm and the MCP registry, tags it and cuts a GitHub release (prepare, publish,
+#   tag, release);
+# - a push to staging that changes the package publishes a pre-release build, X.Y.Z-dev.N, to
+#   npm under the "dev" tag, and nothing else (changes, prerelease).
+# RELEASING.md describes both. "latest" on npm only ever moves from main.
 name: Publish
 
 on:
   push:
-    branches: ["release/v*", main]
+    branches: [staging, main]
+  # To release main again, after a run that failed before it published. From main only.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release version to publish from release/<tag>, e.g. v0.1.0"
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.event.inputs.tag || github.ref_name }}
+  group: publish-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  # Neither job that publishes tests anything itself.
+  checks:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
+
   prepare:
-    name: Prepare release metadata
-    # A push to a release branch, or a dispatch, which names the release branch it publishes
-    # (the checkout below). Never main's pushes: those are pre-releases (below). The jobs after
-    # this one need it, so they are skipped with it.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/release/v')
+    name: Which version?
+    # Never staging's pushes: those are pre-releases (below). The jobs after this one need it,
+    # so they are skipped with it.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      sha: ${{ steps.metadata.outputs.sha }}
       newer: ${{ steps.gate.outputs.newer }}
     permissions:
-      contents: write
+      contents: read
+      # The merged pull request's labels.
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('release/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+          # Every commit and tag: both answers are read from the history.
           fetch-depth: 0
 
-      - name: Resolve release tag
-        id: release
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="${GITHUB_REF_NAME#release/}"
-          fi
-
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::release branches must be named release/vX.Y.Z (optional prerelease/build suffixes are supported)"
-            exit 1
-          fi
-
-          if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
-            TAG_SHA=$(git rev-list -n 1 "$TAG")
-            CURRENT_SHA=$(git rev-parse HEAD)
-            if [ "$TAG_SHA" != "$CURRENT_SHA" ]; then
-              echo "::error::$TAG already points to $TAG_SHA; refusing to publish $CURRENT_SHA"
-              exit 1
-            fi
-          fi
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "branch=release/$TAG" >> "$GITHUB_OUTPUT"
-
-      # A release branch that holds nothing the latest release doesn't publishes nothing: one
-      # made by hand at an old commit, or one main hasn't been merged into yet. Old code never
-      # goes out as a new version; the run ends here, green, having done nothing.
+      # main as it was last released has nothing to publish: the run ends here, green, having
+      # done nothing.
       - name: Is there anything to release?
         id: gate
-        env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-        run: node .github/scripts/release-gate.mjs --own "$RELEASE_TAG"
+        run: node .github/scripts/release-gate.mjs
 
-      - name: Synchronize version metadata
-        if: steps.gate.outputs.newer == 'true'
-        run: node .github/scripts/set-release-version.mjs "${{ steps.release.outputs.tag }}"
-
-      # Pushed with the workflow's own token, and a push made with that token starts no
-      # workflow: not this one again, and not deploy.yml's production deploy.
-      - name: Commit version metadata
-        id: metadata
+      # The version is package.json's own when someone set it ahead of the newest release, and
+      # otherwise a bump of that release: a patch, unless the merged pull request carries the
+      # label release:minor or release:major. main keeps no version commit; the tag does.
+      - name: Choose the version
+        id: release
         if: steps.gate.outputs.newer == 'true'
         env:
-          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- package.json server.json src/cli.ts; then
-            echo "Version metadata already matches $RELEASE_TAG"
-          else
-            if git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG" >/dev/null; then
-              echo "::error::$RELEASE_TAG already exists; refusing to change its release metadata"
-              exit 1
-            fi
-
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add package.json server.json src/cli.ts
-            git commit -m "chore(release): set version to ${RELEASE_TAG#v}"
-            git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
-          fi
-
-          SHA=$(git rev-parse HEAD)
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "Publishing $RELEASE_TAG from ${SHA:0:7}"
+          set -euo pipefail
+          labels="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].labels[]?.name')"
+          bump=patch
+          if grep -qx 'release:minor' <<<"$labels"; then bump=minor; fi
+          if grep -qx 'release:major' <<<"$labels"; then bump=major; fi
+          version="$(node .github/scripts/release-version.mjs --bump "$bump")"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "### Releasing v$version from ${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    needs: prepare
+    needs: [checks, prepare]
     # `tag` and `release` need this job, so they are skipped with it.
     if: needs.prepare.outputs.newer == 'true'
     runs-on: ubuntu-latest
@@ -130,9 +92,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -169,26 +128,19 @@ jobs:
 
       - run: pnpm install --frozen-lockfile --filter autorouter-mcp
 
+      # Into the runner's checkout only; the "tag" job commits it.
+      - name: Set the release version
+        run: node .github/scripts/set-release-version.mjs "${{ needs.prepare.outputs.tag }}"
+
       # A tag is immutable and npm versions cannot be reused, so everything that
       # can fail is made to fail before anything is published.
       - name: Check release metadata
         run: node .github/scripts/check-release-metadata.mjs "${{ needs.prepare.outputs.tag }}"
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Test
-        run: pnpm test
-
       - name: Build
         run: pnpm run build
 
-      # The file about to be published, through the tests that launch the real router.
-      - name: Test the built CLI
-        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
-        env:
-          AUTOROUTER_TEST_CLI: dist/cli.js
-
+      # CI tested this source and a build of it. This build differs by its version alone.
       - name: Smoke-test the Node build
         run: node dist/cli.js --version
 
@@ -206,6 +158,13 @@ jobs:
             PUBLISHED_MCP_NAME=$(npm view "$NAME@$VERSION" mcpName 2>/dev/null || true)
             if [ "$PUBLISHED_MCP_NAME" != "$EXPECTED_MCP_NAME" ]; then
               echo "::error::$NAME@$VERSION is already published with mcpName '$PUBLISHED_MCP_NAME', expected '$EXPECTED_MCP_NAME'. npm versions are immutable; create a new release version."
+              exit 1
+            fi
+            # Published from another commit, by a release that never got its tag: tagging this
+            # one with that version would name code npm doesn't have.
+            PUBLISHED_SHA=$(npm view "$NAME@$VERSION" gitHead 2>/dev/null || true)
+            if [ "$PUBLISHED_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::$NAME@$VERSION is already on npm, published from '$PUBLISHED_SHA' and not from $GITHUB_SHA. Re-run the failed jobs of that commit's run first (RELEASING.md, \"If it fails halfway\")."
               exit 1
             fi
             echo "$NAME@$VERSION is already live on npm; skipping publish"
@@ -246,6 +205,8 @@ jobs:
       - name: Publish to the MCP registry
         run: ./mcp-publisher publish
 
+  # The tag points at one commit on top of main, holding the version the package was published
+  # with. main's rules let nothing push to it, so that commit is the tag's alone.
   tag:
     name: Git tag
     needs: [prepare, publish]
@@ -255,27 +216,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
 
       - name: Create the release tag
         env:
-          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          git fetch --force --tags origin
-
+          set -euo pipefail
           if git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG" >/dev/null; then
-            TAG_SHA=$(git rev-list -n 1 "$RELEASE_TAG")
-            if [ "$TAG_SHA" != "$RELEASE_SHA" ]; then
-              echo "::error::$RELEASE_TAG already points to $TAG_SHA, not $RELEASE_SHA"
-              exit 1
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$RELEASE_TAG"; then
+              echo "$RELEASE_TAG already holds this commit"
+              exit 0
             fi
-            echo "$RELEASE_TAG already points to the published commit"
-          else
-            git tag "$RELEASE_TAG" "$RELEASE_SHA"
-            git push origin "refs/tags/$RELEASE_TAG"
+            echo "::error::$RELEASE_TAG already exists and does not hold $GITHUB_SHA"
+            exit 1
           fi
+          node .github/scripts/set-release-version.mjs "$RELEASE_TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json server.json src/cli.ts
+          git diff --cached --quiet || git commit -m "chore(release): set version to ${RELEASE_TAG#v}"
+          git tag "$RELEASE_TAG"
+          git push origin "refs/tags/$RELEASE_TAG"
 
   release:
     name: GitHub release
@@ -287,7 +249,6 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -295,16 +256,15 @@ jobs:
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$RELEASE_SHA" \
               --generate-notes \
               --verify-tag
           fi
 
-  ### Pre-releases from main
+  ### Pre-releases from staging
 
   changes:
     name: Did the package change?
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     outputs:
       package: ${{ steps.diff.outputs.package }}
@@ -336,7 +296,7 @@ jobs:
 
   prerelease:
     name: Pre-release to npm (dev)
-    needs: changes
+    needs: [checks, changes]
     if: needs.changes.outputs.package == 'true'
     runs-on: ubuntu-latest
     env:
@@ -394,19 +354,8 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Test
-        run: pnpm test
-
       - name: Build
         run: pnpm run build
-
-      - name: Test the built CLI
-        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
-        env:
-          AUTOROUTER_TEST_CLI: dist/cli.js
 
       - name: Smoke-test the Node build
         env:
@@ -431,5 +380,5 @@ jobs:
           {
             echo "### Published \`$NAME@$VERSION\`"
             echo
-            echo "From main at ${GITHUB_SHA::7}. Try it with \`npx $NAME@dev\` or \`npm install -g $NAME@dev\`."
+            echo "From staging at ${GITHUB_SHA::7}. Try it with \`npx $NAME@dev\` or \`npm install -g $NAME@dev\`."
           } >> "$GITHUB_STEP_SUMMARY"

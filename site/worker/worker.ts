@@ -6,7 +6,7 @@
 // files for good. Both hostnames are custom domains that Pulumi (infra/pulumi)
 // attaches; wrangler only uploads this code.
 //
-// The same code is the dev site (dev.autorouter.dev, `wrangler deploy --env dev`), which sits
+// The same code is the staging site (staging.autorouter.dev, `wrangler deploy --env dev`), which sits
 // behind Cloudflare Access. There it also asks not to be indexed.
 
 import {

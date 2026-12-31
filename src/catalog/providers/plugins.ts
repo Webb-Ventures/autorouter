@@ -3,6 +3,7 @@ import type { Capability } from "../types.ts";
 import { estimateTokens } from "../types.ts";
 import { parseFrontmatter, keywordsFrom } from "../frontmatter.ts";
 import { listInstalledPlugins, type InstalledPlugin } from "../../config/adapters/plugins.ts";
+import { isRouterPlugin, routerPluginAssets, type PluginAsset, type RouterPlugin } from "../../config/adapters/routerPlugins.ts";
 import { claudeInstall, type ClaudeInstall } from "../../util/paths.ts";
 import { listFiles, mapLimit, readText } from "../../util/fs.ts";
 
@@ -14,7 +15,7 @@ import { listFiles, mapLimit, readText } from "../../util/fs.ts";
 export async function collectPluginAssets(
   install: ClaudeInstall = claudeInstall(),
   /** That install's plugin list, when the caller already read it for this build. */
-  installed?: InstalledPlugin[],
+  installed?: (InstalledPlugin | RouterPlugin)[],
 ): Promise<{
   capabilities: Capability[];
   sources: string[];
@@ -25,28 +26,26 @@ export async function collectPluginAssets(
   // Listed and read concurrently, then assembled in plugin, directory and file
   // order, so the capability list comes out exactly as the sequential loop
   // produced it (search breaks score ties by position).
-  const dirs = (installed ?? (await listInstalledPlugins(install))).flatMap((plugin) =>
-    ([
-      ["commands", "command"],
-      ["agents", "agent"],
-    ] as const).map(([dir, kind]) => ({ plugin, kind, root: join(plugin.root, dir) })),
+  const plugins = installed ?? (await listInstalledPlugins(install));
+  const listed = await mapLimit(plugins, IO_CONCURRENCY, (plugin) =>
+    isRouterPlugin(plugin) ? routerPluginAssets(plugin) : defaultAssets(plugin),
   );
-  const listed = await mapLimit(dirs, IO_CONCURRENCY, (d) => listFiles(d.root, ".md"));
-  const files = dirs.flatMap((d, i) => listed[i]!.map((file) => ({ ...d, file })));
+  const files = plugins.flatMap((plugin, i) => listed[i]!.map((asset) => ({ plugin, ...asset })));
   const texts = await mapLimit(files, IO_CONCURRENCY, (f) => readText(f.file));
 
-  files.forEach(({ plugin, kind, file }, i) => {
+  files.forEach(({ plugin, kind, file, ...declared }, i) => {
     const text = texts[i];
     if (text === null || text === undefined) return;
     const { data, body } = parseFrontmatter(text);
     const name =
-      typeof data.name === "string" && data.name ? data.name : basename(file, ".md");
+      declared.name ?? (typeof data.name === "string" && data.name ? data.name : basename(file, ".md"));
     const description =
-      typeof data.description === "string"
+      declared.description ??
+      (typeof data.description === "string"
         ? data.description
-        : firstProse(body) || `${kind} ${name} from the ${plugin.name} plugin`;
+        : firstProse(body) || `${kind} ${name} from the ${plugin.name} plugin`);
     const argumentHint =
-      typeof data["argument-hint"] === "string" ? data["argument-hint"] : undefined;
+      declared.argumentHint ?? (typeof data["argument-hint"] === "string" ? data["argument-hint"] : undefined);
     capabilities.push({
       id: `${kind}:${plugin.name}:${name}`,
       kind,
@@ -61,6 +60,12 @@ export async function collectPluginAssets(
     sources.push(file);
   });
   return { capabilities, sources };
+}
+
+async function defaultAssets(plugin: InstalledPlugin): Promise<PluginAsset[]> {
+  const list = async (kind: PluginAsset["kind"], dir: string) =>
+    (await listFiles(join(plugin.root, dir), ".md")).map((file) => ({ kind, file }));
+  return [...(await list("command", "commands")), ...(await list("agent", "agents"))];
 }
 
 /** Directory listings or file reads in flight at once; see mapLimit. */

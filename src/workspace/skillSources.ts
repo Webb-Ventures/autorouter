@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, open, readdir, readFile, rename, stat, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, open, readdir, readFile, rename, stat, utimes } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { parseFrontmatter } from "../catalog/frontmatter.ts";
 import { copyTree, ensureDir, exists, findByName, readText, removePath, writeText } from "../util/fs.ts";
-import { run, which } from "../util/proc.ts";
+import { checkout, isCommit, remoteCommit, treeOf, type Checkout } from "../util/git.ts";
 
 /**
  * Skills that came from a git repository, and the record that keeps them
@@ -106,7 +105,6 @@ export async function sourceOf(scopeDir: string, folder: string): Promise<{ sour
 }
 
 const SEGMENT = /^[A-Za-z0-9_.-]+$/;
-const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /**
  * Reads what `skill add` was given as a git source, or null when it is not one.
@@ -170,79 +168,11 @@ export function parseGitSource(input: string): GitSourceSpec | null {
 }
 
 export function isPinned(source: Pick<SkillSource, "ref">): boolean {
-  return Boolean(source.ref && COMMIT.test(source.ref));
+  return isCommit(source.ref);
 }
 
 const sameSource = (a: GitSourceSpec, b: GitSourceSpec) =>
   a.url === b.url && (a.ref ?? null) === (b.ref ?? null) && (a.path ?? null) === (b.path ?? null);
-
-// ── git ────────────────────────────────────────────────────────────────────
-
-function gitEnv(): Record<string, string | undefined> {
-  return {
-    ...process.env,
-    // A private repository with no stored credentials must fail, not wait on
-    // a prompt nobody can answer (serve has no terminal).
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? "ssh -o BatchMode=yes",
-  };
-}
-
-async function git(args: string[], timeoutMs = 120_000): Promise<string> {
-  if (!which("git")) throw new Error("git is not installed, and fetching skills from a repository needs it.");
-  const result = await run("git", args, { env: gitEnv(), timeoutMs });
-  if (result.code !== 0) {
-    const why = (result.stderr || result.stdout).trim().split("\n").filter(Boolean).slice(-2).join(" ");
-    throw new Error(why || `git ${args[0]} exited with ${result.code}`);
-  }
-  return result.stdout;
-}
-
-/** The commit `ref` (or the default branch) names on the remote now. */
-export async function remoteCommit(url: string, ref: string | null): Promise<string> {
-  if (ref && COMMIT.test(ref)) return ref;
-  const out = await git(["ls-remote", url, ...(ref ? [ref] : ["HEAD"])], 60_000);
-  const refs = new Map<string, string>();
-  for (const line of out.split("\n")) {
-    const [sha, name] = line.trim().split(/\s+/);
-    if (sha && name) refs.set(name, sha);
-  }
-  const wanted = ref
-    ? [`refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`, ref]
-    : ["HEAD"];
-  for (const name of wanted) {
-    const sha = refs.get(name);
-    if (sha) return sha;
-  }
-  throw new Error(ref ? `no branch or tag named "${ref}"` : "the repository has no default branch");
-}
-
-type Checkout = { dir: string; commit: string };
-
-/** A shallow copy of the repository at `ref`, in a temporary folder. */
-async function checkout(url: string, ref: string | null): Promise<Checkout> {
-  const dir = await mkdtemp(join(tmpdir(), "autorouter-skill-src-"));
-  try {
-    await git(["init", "-q", dir]);
-    try {
-      await git(["-C", dir, "fetch", "-q", "--depth", "1", "--no-tags", url, ref ?? "HEAD"]);
-    } catch (err) {
-      // Not every server lets a client fetch a commit by its hash.
-      if (!ref || !COMMIT.test(ref)) throw err;
-      await git(["-C", dir, "fetch", "-q", "--no-tags", url]);
-    }
-    await git(["-C", dir, "-c", "advice.detachedHead=false", "checkout", "-q", ref && COMMIT.test(ref) ? ref : "FETCH_HEAD"]);
-    const commit = (await git(["-C", dir, "rev-parse", "HEAD"])).trim();
-    return { dir, commit };
-  } catch (err) {
-    await removePath(dir);
-    throw err;
-  }
-}
-
-async function treeOf(dir: string, path: string): Promise<string> {
-  return (await git(["-C", dir, "rev-parse", path ? `HEAD:${path}` : "HEAD^{tree}"])).trim();
-}
 
 // ── files ──────────────────────────────────────────────────────────────────
 
@@ -279,13 +209,13 @@ export async function folderHash(dir: string): Promise<string> {
  * where a session could read half of it: the copy is made beside it under
  * `.staging` (which the skill walk skips) and renamed into place.
  */
-export async function installFolder(from: string, dest: string): Promise<void> {
+export async function installFolder(from: string, dest: string, copy = copyTree): Promise<void> {
   const staging = join(dirname(dest), ".staging");
   const tag = `${basename(dest)}-${process.pid}-${Date.now()}`;
   const next = join(staging, `${tag}.new`);
   const old = join(staging, `${tag}.old`);
   await ensureDir(staging);
-  await copyTree(from, next);
+  await copy(from, next);
   const there = await lstat(dest).catch(() => null);
   if (there) await rename(dest, old);
   await rename(next, dest);
@@ -335,12 +265,13 @@ async function skillsIn(root: string, path: string | null): Promise<Found[]> {
 // ── locking ────────────────────────────────────────────────────────────────
 
 /**
- * One writer per skill folder at a time. Every session's `serve` checks for
- * updates, and two of them rewriting one folder at once would race.
+ * One writer per folder at a time, for skill folders and the plugin store.
+ * Every session's `serve` checks for updates, and two of them rewriting one
+ * folder at once would race.
  * `wait: false` gives up at once (the background check: another process is
  * already doing it); otherwise it waits up to a minute.
  */
-async function withLock<T>(scopeDir: string, wait: boolean, fn: () => Promise<T>): Promise<T | null> {
+export async function withLock<T>(scopeDir: string, wait: boolean, fn: () => Promise<T>): Promise<T | null> {
   await ensureDir(scopeDir);
   const file = join(scopeDir, ".sources.lock");
   const deadline = Date.now() + 60_000;

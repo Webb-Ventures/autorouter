@@ -5,6 +5,7 @@ import { parseFrontmatter, keywordsFrom } from "../frontmatter.ts";
 import { absPath, claudeInstall, homeDir, inClaudeDir, type ClaudeInstall } from "../../util/paths.ts";
 import { findByName, mapLimit, readText } from "../../util/fs.ts";
 import { listInstalledPlugins, type InstalledPlugin } from "../../config/adapters/plugins.ts";
+import { isRouterPlugin, routerPluginSkills, type RouterPlugin } from "../../config/adapters/routerPlugins.ts";
 import { gitRoot, isHome, nestedSkillDirs, projectDirs } from "../../workspace/root.ts";
 import { projectSkillsDir, sharedSkillsDir } from "../../workspace/ownSkills.ts";
 
@@ -16,11 +17,18 @@ import { projectSkillsDir, sharedSkillsDir } from "../../workspace/ownSkills.ts"
 export type SkillOpts = {
   includePlugins?: boolean;
   install?: ClaudeInstall;
-  plugins?: InstalledPlugin[];
+  plugins?: (InstalledPlugin | RouterPlugin)[];
   own?: boolean;
 };
 
-export type SkillRoot = { path: string; plugin: string | null; origin: "user" | "project" | "plugin" };
+export type SkillRoot = {
+  /** A folder to search, or the SKILL.md itself for a plugin that names one. */
+  path: string;
+  plugin: string | null;
+  origin: "user" | "project" | "plugin";
+  /** What to call a skill here that does not name itself, in place of its folder. */
+  name?: string;
+};
 
 /**
  * Where skills live, in precedence order.
@@ -72,7 +80,12 @@ export async function skillRoots(
   }
   if (opts.includePlugins !== false) {
     for (const plugin of opts.plugins ?? (await listInstalledPlugins(install))) {
-      roots.push({ path: join(plugin.root, "skills"), plugin: plugin.name, origin: "plugin" });
+      const paths = isRouterPlugin(plugin) ? await routerPluginSkills(plugin) : [join(plugin.root, "skills")];
+      for (const path of paths) {
+        // A plugin that is itself one skill sits in a folder named after a hash.
+        const whole = path === join(plugin.root, "SKILL.md");
+        roots.push({ path, plugin: plugin.name, origin: "plugin", ...(whole ? { name: plugin.name } : {}) });
+      }
     }
   }
   return roots;
@@ -105,10 +118,12 @@ export async function collectSkills(
   // wins exactly as it did when this was one sequential loop.
   // Flattened before reading, so the bound covers the whole library rather
   // than applying per root.
-  const walked = await mapLimit(roots, IO_CONCURRENCY, (root) => findByName(root.path, "SKILL.md"));
+  const walked = await mapLimit(roots, IO_CONCURRENCY, async (root) =>
+    basename(root.path) === "SKILL.md" ? [root.path] : findByName(root.path, "SKILL.md"),
+  );
   const files = roots.flatMap((root, i) => walked[i]!.map((file) => ({ root, file })));
   const read = await mapLimit(files, IO_CONCURRENCY, ({ root, file }) =>
-    readSkill(file, root.plugin, root.origin),
+    readSkill(file, root),
   );
   files.forEach(({ file }, i) => {
     const cap = read[i];
@@ -147,15 +162,12 @@ export function isOtherHarnessSkill(cap: Capability): boolean {
 /** Directory walks or file reads in flight at once; see mapLimit. */
 const IO_CONCURRENCY = 16;
 
-async function readSkill(
-  file: string,
-  pluginName: string | null,
-  origin: SkillRoot["origin"],
-): Promise<Capability | null> {
+async function readSkill(file: string, root: SkillRoot): Promise<Capability | null> {
+  const { plugin: pluginName, origin } = root;
   const text = await readText(file);
   if (text === null) return null;
   const { data } = parseFrontmatter(text);
-  const dirName = basename(dirname(file));
+  const dirName = root.name ?? basename(dirname(file));
   const name = typeof data.name === "string" && data.name ? data.name : dirName;
   const description =
     typeof data.description === "string" ? data.description : `Skill: ${name}`;

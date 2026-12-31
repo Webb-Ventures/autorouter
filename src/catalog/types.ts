@@ -60,8 +60,10 @@ export type Catalog = {
  * 7: the skill folders grew: the router's own (`~/.autorouter`), `~/.agents`,
  *    `~/.codex` and a repo's `.codex/skills`. A catalog cached before that does
  *    not watch them, so a skill added to one stayed unseen until the TTL ran out.
+ * 8: the router has plugins of its own (`~/.autorouter/plugins`), which a catalog
+ *    cached before that does not watch.
  */
-export const CATALOG_VERSION = 7;
+export const CATALOG_VERSION = 8;
 
 /** ~4 chars/token is close enough for a budget estimate. */
 export function estimateTokens(...parts: Array<string | unknown>): number {

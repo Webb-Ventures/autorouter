@@ -84,6 +84,23 @@ See [Adopt and restore](/docs/adopting) and [Repo skills and servers](/docs/repo
 | `autorouter skill remove <name…>` | Takes one out; one from a repository stays out after an update |
 | `autorouter skill dir` | Prints the folder they are kept in |
 
+## The router's own plugins
+
+These install a Claude Code plugin into the router alone, so there is nothing to adopt. Everything is kept in `~/.autorouter/plugins`.
+
+| Command | What it does |
+| --- | --- |
+| `autorouter plugin marketplace add <source>` | Adds a plugin marketplace: `owner/repo` (`@ref` or `#ref`), a git URL, a folder, or the URL of a `marketplace.json`. `--no-update` leaves its plugins out of the background check |
+| `autorouter plugin marketplace list` | The marketplaces added |
+| `autorouter plugin marketplace update [name…]` | Fetches their plugin lists again |
+| `autorouter plugin marketplace remove <name>` | Removes one, and the plugins installed from it |
+| `autorouter plugin install <plugin[@marketplace]…>` | Installs a plugin's MCP servers, skills, commands and agents, starts each server once and says which need a sign-in. `--marketplace <source>` adds that marketplace first, `--config KEY=VALUE` sets an option the plugin asks for, `--force` fetches it again |
+| `autorouter plugin update [plugin…]` | Brings plugins up to date now. `--check` only reports |
+| `autorouter plugin list` | Installed plugins; `--available` lists everything the marketplaces offer |
+| `autorouter plugin remove <plugin…>` | Takes one out with the data it saved; `--keep-data` keeps that |
+
+Hooks, language servers, output styles and themes run inside Claude Code, so the router cannot use them. `install` names the ones a plugin has.
+
 ## Servers
 
 | Command | What it does |

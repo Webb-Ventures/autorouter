@@ -1,6 +1,6 @@
 // .github/workflows/infra.yml previews a stack and applies it from that preview's plan;
-// dev.yml (main, dev) and deploy.yml (release/v*, production) call it and then deploy the page.
-// Production is touched from a release branch and nowhere else.
+// staging.yml (the staging branch, the dev stack) and deploy.yml (main, production) call it and
+// then deploy the page. Production is touched from main and nowhere else.
 // None has a .env: each Pulumi step must be handed every name scripts/env.sh insists on. These
 // also pin what would be expensive to get wrong: an apply that isn't held to its plan or skips
 // its environment, or a pull request that can reach the secrets that change Cloudflare.
@@ -12,7 +12,7 @@ const here = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 
 const infra = await here("../../../.github/workflows/infra.yml");
 const deploy = await here("../../../.github/workflows/deploy.yml");
-const dev = await here("../../../.github/workflows/dev.yml");
+const staging = await here("../../../.github/workflows/staging.yml");
 const ci = await here("../../../.github/workflows/ci.yml");
 const env = await here("../scripts/env.sh");
 
@@ -38,10 +38,11 @@ function step(block: string, name: string): string {
 }
 
 /** The stack a run is about: the input, or on a pull request what its base branch says. */
-const STACK = "inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev')";
+const STACK = "inputs.stack || (github.base_ref == 'main' && 'production' || 'dev')";
 
 /** What every job that changes production asks of the branch. */
-const RELEASE_ONLY = "startsWith(github.ref, 'refs/heads/release/v')";
+const MAIN_ONLY = "github.ref == 'refs/heads/main'";
+const STAGING_ONLY = "github.ref == 'refs/heads/staging'";
 
 test("env.sh still lists what it requires where this test can read it", () => {
   expect(required).toContain("PULUMI_CONFIG_PASSPHRASE");
@@ -67,12 +68,11 @@ test("every step that runs Pulumi gets every name env.sh requires, from secrets"
 
 test("no secret is in the environment while dependencies install", () => {
   for (const [workflow, name] of [
-    [infra, "checks"],
     [infra, "preview"],
     [infra, "apply"],
     [deploy, "deploy"],
-    [dev, "deploy"],
-    [dev, "verify"],
+    [staging, "deploy"],
+    [staging, "verify"],
   ] as const) {
     const block = job(workflow, name);
     const install = block.indexOf("pnpm install --frozen-lockfile");
@@ -84,11 +84,11 @@ test("no secret is in the environment while dependencies install", () => {
   // For a whole workflow, only which stack and how Pulumi behaves: never a secret.
   expect(/^env:\n((?: {2}.*\n)+)/m.exec(infra)?.[1]).not.toContain("${{ secrets.");
   expect(deploy).not.toMatch(/^env:/m);
-  expect(dev).not.toMatch(/^env:/m);
+  expect(staging).not.toMatch(/^env:/m);
 });
 
-test("pull requests into main preview dev and into a release branch preview production, never from a fork", () => {
-  expect(infra).toMatch(/^ {2}pull_request:\n {4}branches: \[main, "release\/v\*"\]\n {4}paths:\n {6}- "infra\/pulumi\/\*\*"$/m);
+test("pull requests into staging preview dev and into main preview production, never from a fork", () => {
+  expect(infra).toMatch(/^ {2}pull_request:\n {4}branches: \[staging, main\]\n {4}paths:\n {6}- "infra\/pulumi\/\*\*"$/m);
   expect(infra).toContain(`  PULUMI_STACK: \${{ ${STACK} }}\n`);
   const preview = job(infra, "preview");
   expect(preview).toContain("vars.INFRA_PREVIEW_ON_PULL_REQUEST == 'true'");
@@ -143,18 +143,21 @@ test("the comment job writes to the pull request and holds no secret or environm
 
 test("the apply is held to the preview's plan, in the stack's -rw environment, from its own branch", () => {
   const apply = job(infra, "apply");
-  expect(apply).toContain("    needs: preview\n");
+  expect(apply).toContain("    needs: [checks, preview]\n");
+  // Started by hand, it waits for CI; called, the caller already has, and "checks" is skipped.
+  expect(job(infra, "checks")).toContain("    if: github.event_name == 'workflow_dispatch' && inputs.apply\n");
+  expect(apply).toContain("(needs.checks.result == 'success' || needs.checks.result == 'skipped')");
   expect(apply).toContain("github.event_name != 'pull_request' && inputs.apply");
-  // Production from a release branch, dev from main, and neither from anywhere else.
-  expect(apply).toContain(`((inputs.stack == 'production' && ${RELEASE_ONLY})`);
-  expect(apply).toContain("|| (inputs.stack == 'dev' && github.ref == 'refs/heads/main'))");
-  expect(apply).not.toMatch(/inputs\.stack == 'production' && github\.ref == 'refs\/heads\/main'/);
+  // Production from main, dev from staging, and neither from anywhere else.
+  expect(apply).toContain(`((inputs.stack == 'production' && ${MAIN_ONLY})`);
+  expect(apply).toContain(`|| (inputs.stack == 'dev' && ${STAGING_ONLY}))`);
+  expect(apply.match(/refs\/heads\//g)).toHaveLength(2);
   expect(apply).toContain("needs.preview.result == 'success' && needs.preview.outputs.has_changes != 'false'");
   expect(apply).toContain("    environment: infra-${{ inputs.stack }}-rw\n");
   expect(apply).toContain("name: plan-${{ inputs.stack }}");
   expect(step(apply, "Up")).toContain('pulumi up --stack "${PULUMI_STACK}" --plan plan.json');
   // The only `up` in any workflow.
-  for (const workflow of [deploy, dev]) expect(workflow).not.toMatch(/pulumi up|deploy\.sh up/);
+  for (const workflow of [deploy, staging]) expect(workflow).not.toMatch(/pulumi up|deploy\.sh up/);
   expect(infra.match(/pulumi up --stack/g)).toHaveLength(1);
 });
 
@@ -165,7 +168,7 @@ test("one apply at a time on a stack, never cancelled; a pull request's preview 
   expect(preview).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
 });
 
-test("the pushes are deploy.yml's and dev.yml's: infra.yml is called, dispatched or a pull request", () => {
+test("the pushes are deploy.yml's and staging.yml's: infra.yml is called, dispatched or a pull request", () => {
   expect(infra).not.toMatch(/^ {2}push:/m);
   expect(infra).toMatch(/^ {2}workflow_call:$/m);
   expect(infra).toMatch(/^ {2}workflow_dispatch:$/m);
@@ -174,16 +177,16 @@ test("the pushes are deploy.yml's and dev.yml's: infra.yml is called, dispatched
 
 // deploy.yml
 
-test("production deploys from a release branch only: checks, then the stack, then the page once approved", () => {
-  expect(deploy).toMatch(/^ {2}push:\n {4}branches: \["release\/v\*"\]$/m);
+test("production deploys from main only: CI, then the stack, then the page once approved", () => {
+  expect(deploy).toMatch(/^ {2}push:\n {4}branches: \[main\]$/m);
   expect(deploy).not.toMatch(/^ {2}pull_request/m);
-  // Nothing of production's starts from main, by trigger or by any job's own check.
-  expect(deploy).not.toContain("refs/heads/main");
-  expect(deploy).not.toMatch(/branches:.*\bmain\b/);
+  // Nothing of production's starts from staging, by trigger or by any job's own check.
+  expect(deploy).not.toContain("refs/heads/staging");
+  expect(deploy).not.toMatch(/branches:.*\bstaging\b/);
   // Every job there is, so one added later is held to the same check.
   const jobs = [...deploy.slice(deploy.indexOf("\njobs:\n")).matchAll(/^ {2}([a-z][\w-]*):\n/gm)].map((found) => found[1]!);
-  expect(jobs).toEqual(["gate", "checks", "infra", "deploy"]);
-  for (const name of jobs) expect(job(deploy, name), name).toContain(`    if: ${RELEASE_ONLY}`);
+  expect(jobs).toEqual(["checks", "infra", "deploy"]);
+  for (const name of jobs) expect(job(deploy, name), name).toContain(`    if: ${MAIN_ONLY}\n`);
   const stack = job(deploy, "infra");
   expect(stack).toContain("    needs: checks\n");
   expect(stack).toContain("uses: ./.github/workflows/infra.yml");
@@ -198,55 +201,46 @@ test("production deploys from a release branch only: checks, then the stack, the
   expect(page).toContain(`https://${DOMAIN}/`);
 });
 
-test("a release branch with nothing newer than the last release deploys nothing", () => {
-  const gate = job(deploy, "gate");
-  // The answer is read from the history, so all of it is checked out.
-  expect(gate).toContain("fetch-depth: 0");
-  expect(gate).toContain('node .github/scripts/release-gate.mjs --own "${GITHUB_REF_NAME#release/}"');
-  expect(gate).not.toContain("${{ secrets.");
-  // The checks need the gate and everything else needs the checks, so a "no" skips them all.
-  const checks = job(deploy, "checks");
-  expect(checks).toContain("    needs: gate\n");
-  expect(checks).toContain(`if: ${RELEASE_ONLY} && needs.gate.outputs.newer == 'true'`);
-  expect(job(deploy, "infra")).toContain("    needs: checks\n");
+test("the deploys wait for CI's run on the commit instead of testing it again", () => {
+  for (const workflow of [deploy, staging]) {
+    expect(job(workflow, "checks")).toContain("uses: ./.github/workflows/ci-passed.yml");
+    // Called workflows get no more than their caller has; without these the run never starts.
+    for (const name of ["checks", "infra"]) expect(job(workflow, name), name).toContain("      actions: read\n");
+  }
+  // The run they wait for starts on the same pushes.
+  expect(ci).toMatch(/^ {2}push:\n {4}branches: \[staging, main\]$/m);
 });
 
-test("the checks are CI's own, which the workflows may call", () => {
-  expect(job(deploy, "checks")).toContain("uses: ./.github/workflows/ci.yml");
-  expect(job(dev, "checks")).toContain("uses: ./.github/workflows/ci.yml");
-  expect(ci).toMatch(/^ {2}workflow_call:$/m);
-});
-
-// dev.yml: the same for the dev stack, from main. No approval; what it must never do is reach
+// staging.yml: the same for the dev stack, from staging. No approval; what it must never do is reach
 // production.
 
-test("the dev workflow works on the dev stack and nothing else", () => {
-  expect(dev).toMatch(/with:\n {6}stack: dev\n {6}apply: true\n/);
-  expect(dev).not.toMatch(/stack: (?!dev$)/m);
-  expect(dev).not.toMatch(/environment:\s+(name: )?(production|infra-production)/);
-  expect(dev).not.toContain("refs/heads/release");
+test("the staging workflow works on the dev stack and nothing else", () => {
+  expect(staging).toMatch(/with:\n {6}stack: dev\n {6}apply: true\n/);
+  expect(staging).not.toMatch(/stack: (?!dev$)/m);
+  expect(staging).not.toMatch(/environment:\s+(name: )?(production|infra-production)/);
+  expect(staging).not.toContain("refs/heads/main");
   // The page goes to the dev Worker: never the script that deploys production's.
-  expect(dev).toContain("pnpm --filter @autorouter/site run deploy:dev");
-  expect(dev).not.toMatch(/@autorouter\/site run deploy$/m);
+  expect(staging).toContain("pnpm --filter @autorouter/site run deploy:dev");
+  expect(staging).not.toMatch(/@autorouter\/site run deploy$/m);
 });
 
-test("dev deploys from main only: checks, then the stack, then the page, then the check from outside", () => {
-  expect(dev).toMatch(/^ {2}push:\n {4}branches: \[main\]$/m);
-  expect(dev).not.toMatch(/^ {2}pull_request/m);
+test("staging deploys from staging only: CI, then the stack, then the page, then the check from outside", () => {
+  expect(staging).toMatch(/^ {2}push:\n {4}branches: \[staging\]$/m);
+  expect(staging).not.toMatch(/^ {2}pull_request/m);
   for (const name of ["checks", "infra", "deploy", "verify"]) {
-    expect(job(dev, name), name).toContain("if: github.ref == 'refs/heads/main'");
+    expect(job(staging, name), name).toContain(`if: ${STAGING_ONLY}`);
   }
-  expect(job(dev, "infra")).toContain("    needs: checks\n");
-  expect(job(dev, "infra")).toContain("uses: ./.github/workflows/infra.yml");
+  expect(job(staging, "infra")).toContain("    needs: checks\n");
+  expect(job(staging, "infra")).toContain("uses: ./.github/workflows/infra.yml");
   // Access is made before the page is deployed.
-  const page = job(dev, "deploy");
+  const page = job(staging, "deploy");
   expect(page).toContain("needs: [checks, infra]");
-  expect(page).toMatch(/^ {4}environment:\n {6}name: dev\n {6}url: https:\/\/dev\.autorouter\.dev$/m);
-  expect(job(dev, "verify")).toContain("    needs: deploy\n");
+  expect(page).toMatch(/^ {4}environment:\n {6}name: dev\n {6}url: https:\/\/staging\.autorouter\.dev$/m);
+  expect(job(staging, "verify")).toContain("    needs: deploy\n");
 });
 
-test("dev is checked from outside with the stack's own token, read with the read-only secrets", () => {
-  const verify = job(dev, "verify");
+test("staging is checked from outside with the stack's own token, read with the read-only secrets", () => {
+  const verify = job(staging, "verify");
   expect(verify).toMatch(/^ {4}environment: infra-dev-ro$/m);
   for (const secret of required) expect(verify, secret).toContain(`${secret}: \${{ secrets.${secret} }}`);
   const check = verify.indexOf("bash infra/pulumi/scripts/check-dev.sh");

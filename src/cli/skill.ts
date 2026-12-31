@@ -518,12 +518,12 @@ async function readMeta(file: string): Promise<{ name?: string; description?: st
   };
 }
 
-function tilde(path: string): string {
+export function tilde(path: string): string {
   const home = homeDir();
   return path === home ? "~" : path.startsWith(`${home}${sep}`) ? `~${path.slice(home.length)}` : path;
 }
 
-function oneLine(text: string, max: number): string {
+export function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }

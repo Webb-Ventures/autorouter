@@ -8,6 +8,7 @@ import { buildCatalog, isStale, loadCatalog, saveCatalog } from "../catalog/buil
 import type { Capability } from "../catalog/types.ts";
 import { authHint } from "../config/oauth.ts";
 import { absPath } from "../util/paths.ts";
+import { mapLimit } from "../util/fs.ts";
 import { which } from "../util/proc.ts";
 
 /**
@@ -123,6 +124,14 @@ export function planServer(
 
   const entry = normalizeServer(name, raw as RawServer, project ? "config:project" : "config");
   if (!entry) return skip("has neither a command nor a url");
+  return planEntry(entry, { project, has });
+}
+
+/** The same for a server already read from wherever it is listed. */
+function planEntry(entry: ServerEntry, opts: { project?: string; has: (cmd: string) => boolean }): InstallStep {
+  const { name } = entry;
+  const { project, has } = opts;
+  const skip = (reason: string): InstallStep => ({ name, project, action: "skip", reason });
   const launcher = entry.transport === "stdio" ? entry : launcherOf(entry);
   if (launcher && isSelfReference(launcher)) return skip("launches autorouter itself");
 
@@ -193,6 +202,16 @@ async function attempt(
       await client?.close();
     } catch {}
   }
+}
+
+/** Starts or connects to each server once and says how it went, like `install` does for the config's. */
+export async function checkServers(entries: ServerEntry[], timeoutMs = INSTALL_TIMEOUT_MS): Promise<InstallOutcome[]> {
+  return await mapLimit(entries, PARALLEL, async (entry) => {
+    const step = planEntry(entry, { has: (cmd) => which(cmd) !== null });
+    return step.action === "skip"
+      ? { name: step.name, status: "skipped" as const, detail: step.reason }
+      : (await attempt(step, timeoutMs)).outcome;
+  });
 }
 
 export type InstallResult = {
@@ -300,24 +319,18 @@ export async function runInstall(
       (starts ? ` A first run can be slow while a command downloads…` : ""),
   );
 
-  // A small pool. Each line is printed as its server finishes; `outcomes` keeps config order.
-  let next = 0;
-  const worker = async () => {
-    while (next < steps.length) {
-      const i = next++;
-      const step = steps[i]!;
-      if (step.action === "skip") {
-        outcomes[i] = { name: step.name, project: step.project, status: "skipped", detail: step.reason };
-      } else {
-        opts.onProgress?.(`${step.name}: ${step.action === "start" ? "starting" : "connecting"}…`);
-        const { outcome, capabilities } = await attempt(step, opts.timeoutMs ?? INSTALL_TIMEOUT_MS);
-        outcomes[i] = outcome;
-        if (capabilities) listed.push({ entry: step.entry, capabilities });
-      }
-      opts.onResult?.(outcomes[i]!);
+  // Each line is printed as its server finishes; `outcomes` keeps config order.
+  await mapLimit(steps, PARALLEL, async (step, i) => {
+    if (step.action === "skip") {
+      outcomes[i] = { name: step.name, project: step.project, status: "skipped", detail: step.reason };
+    } else {
+      opts.onProgress?.(`${step.name}: ${step.action === "start" ? "starting" : "connecting"}…`);
+      const { outcome, capabilities } = await attempt(step, opts.timeoutMs ?? INSTALL_TIMEOUT_MS);
+      outcomes[i] = outcome;
+      if (capabilities) listed.push({ entry: step.entry, capabilities });
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, steps.length) }, worker));
+    opts.onResult?.(outcomes[i]!);
+  });
 
   if (listed.length) {
     opts.onProgress?.("Rebuilding the catalog…");

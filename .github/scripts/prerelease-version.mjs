@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The version a push to main publishes: <next version>-dev.<build>.
+// The version a push to staging publishes: <next version>-dev.<build>.
 //
 //   prerelease-version.mjs --latest 0.3.8 --build 57            -> 0.3.9-dev.57
 //   prerelease-version.mjs --latest 0.3.8 --build 57 --current 0.4.0 -> 0.4.0-dev.57
@@ -7,7 +7,7 @@
 // --latest is the newest release on npm; --build is the workflow's run number, so each
 // build sorts after the last. The next version is package.json's own when that is ahead
 // of npm (someone set it for the coming release), and otherwise the next patch: release
-// versions are only committed on release branches, so package.json is usually behind.
+// versions are only committed on their tags, so package.json is usually behind.
 // A pre-release of X.Y.Z sorts below X.Y.Z, so the real release still wins.
 import { readFileSync } from "node:fs";
 

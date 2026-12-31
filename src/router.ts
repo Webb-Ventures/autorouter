@@ -19,6 +19,7 @@ import { selectCapabilities } from "./selector/index.ts";
 import type { SelectorResult } from "./selector/types.ts";
 import { ConnectionPool } from "./server/dispatch.ts";
 import { Guard } from "./server/guard.ts";
+import { fillPluginBody } from "./config/adapters/routerPlugins.ts";
 import { readText } from "./util/fs.ts";
 import { resolve as resolvePath } from "node:path";
 
@@ -416,7 +417,8 @@ export class Router {
     if (!capability) return null;
     let body: string | undefined;
     if (capability.bodyPath) {
-      body = (await readText(capability.bodyPath)) ?? undefined;
+      const text = await readText(capability.bodyPath);
+      if (text !== null) body = await fillPluginBody(capability.bodyPath, text);
     }
     return { capability, body };
   }

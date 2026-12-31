@@ -14,6 +14,7 @@ import { ensureDir, readText, writeText } from "../util/fs.ts";
 import { authHint, authPath } from "../config/oauth.ts";
 import { routerConfigPath } from "../config/write.ts";
 import { listInstalledPlugins } from "../config/adapters/plugins.ts";
+import { listRouterPlugins } from "../config/adapters/routerPlugins.ts";
 import { mainCheckout } from "../workspace/trust.ts";
 
 /**
@@ -165,11 +166,15 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   );
 
   // Same switch for plugin skills and plugin assets: leaving "plugins" out of
-  // `import` means none of a plugin's contents are indexed, commands and
-  // agents included. The installed list is read once here for both of them,
+  // `import` means none of a harness plugin's contents are indexed, commands
+  // and agents included. The installed list is read once here for both of them,
   // per build, so a long-lived process never holds on to a stale copy.
-  const includePlugins = config.import.includes("plugins");
-  const plugins = includePlugins ? await listInstalledPlugins(resolved.install) : [];
+  //
+  // Plugins the router installed itself are always in, ahead of the harness's,
+  // and stand in for its copy of the same plugin.
+  const ownPlugins = await listRouterPlugins();
+  const imported = config.import.includes("plugins") ? await listInstalledPlugins(resolved.install) : [];
+  const plugins = [...ownPlugins, ...imported.filter((p) => !ownPlugins.some((o) => o.key === p.key))];
 
   // Skills, plugin assets and servers share nothing, so they are gathered
   // concurrently; the slowest (server connects) no longer waits behind the file
@@ -177,8 +182,8 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   // assets, then servers in config order — because search breaks score ties by
   // position.
   const [skills, pluginAssets, results] = await Promise.all([
-    collectSkills(config.skillPaths, cwd, { includePlugins, install: resolved.install, plugins }),
-    includePlugins ? collectPluginAssets(resolved.install, plugins) : null,
+    collectSkills(config.skillPaths, cwd, { install: resolved.install, plugins }),
+    collectPluginAssets(resolved.install, plugins),
     // Servers are enumerated concurrently; one bad server must not block the rest.
     Promise.all(
       servers.map(async (entry) => {
@@ -211,10 +216,8 @@ export async function buildCatalog(resolved: ResolvedConfig, opts: BuildOptions 
   ]);
   capabilities.push(...skills.capabilities);
   sourceFiles.push(...skills.sources);
-  if (pluginAssets) {
-    capabilities.push(...pluginAssets.capabilities);
-    sourceFiles.push(...pluginAssets.sources);
-  }
+  capabilities.push(...pluginAssets.capabilities);
+  sourceFiles.push(...pluginAssets.sources);
   for (const r of results) {
     if ("error" in r && r.error) errors[r.entry.name] = r.error;
     else if ("caps" in r && r.caps) capabilities.push(...r.caps);

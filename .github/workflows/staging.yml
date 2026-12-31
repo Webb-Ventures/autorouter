@@ -1,22 +1,25 @@
-# Deploys the dev site from main: the dev Pulumi stack (dev.autorouter.dev, with Cloudflare
-# Access in front of it) through infra.yml, which this calls, then the page with wrangler,
-# then checks the result from outside. Pull requests into main are previewed by infra.yml
-# itself. Setup: infra/pulumi/README.md, "The dev site".
+# Deploys the staging site from the staging branch: the dev Pulumi stack
+# (staging.autorouter.dev, with Cloudflare Access in front of it) through infra.yml, which this
+# calls, then the page with wrangler, then checks the result from outside. Pull requests into
+# staging are previewed by infra.yml itself. Setup: infra/pulumi/README.md, "The staging site".
 #
-# Dev only, from main only: a merged pull request is what deploys it. Production is deploy.yml,
-# from a release branch; neither workflow's jobs run on the other's branch. No approval: it
-# is dev.
-name: Deploy dev
+# The stack, its Worker (autorouter-web-dev) and the GitHub environments are still named "dev",
+# from when this site was dev.autorouter.dev and main deployed it: they hold state and secrets.
+#
+# Staging only, from the staging branch only: a merged pull request is what deploys it.
+# Production is deploy.yml, from main; neither workflow's jobs run on the other's branch. No
+# approval: it is staging. The same push publishes the package's -dev build (publish.yml).
+name: Deploy staging
 
 on:
   push:
-    branches: [main]
+    branches: [staging]
     paths:
       - "site/**"
       - "infra/pulumi/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
-      - ".github/workflows/dev.yml"
+      - ".github/workflows/staging.yml"
       - ".github/workflows/infra.yml"
       - ".github/scripts/infra-plan.mjs"
   workflow_dispatch:
@@ -24,27 +27,33 @@ on:
 permissions:
   contents: read
 
-# One dev deploy at a time, never cancelled halfway.
+# One staging deploy at a time, never cancelled halfway.
 concurrency:
-  group: deploy-dev
+  group: deploy-staging
   cancel-in-progress: false
 
 jobs:
   checks:
     # Never from another branch, whatever started the run (workflow_dispatch can pick any).
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
+    if: github.ref == 'refs/heads/staging'
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
 
-  # The dev hostname, the Worker it attaches to, and Access in front of both. The gate is made
+  # The staging hostname, the Worker it attaches to, and Access in front of both. The gate is made
   # before the hostname, so the hostname never answers without it.
   infra:
     name: Infra
     needs: checks
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/staging'
     # A called workflow's token is capped by the caller's permissions, and infra.yml's comment
-    # job asks for pull-requests: write, though it runs on pull requests alone.
+    # job asks for pull-requests: write, though it runs on pull requests alone. Its wait for CI
+    # asks for actions: read.
     permissions:
       contents: read
+      actions: read
       pull-requests: write
     uses: ./.github/workflows/infra.yml
     with:
@@ -54,14 +63,14 @@ jobs:
     secrets: inherit
 
   deploy:
-    name: Deploy dev
+    name: Deploy staging
     needs: [checks, infra]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
       name: dev
-      url: https://dev.autorouter.dev
+      url: https://staging.autorouter.dev
     steps:
       - uses: actions/checkout@v5
         with:
@@ -85,9 +94,9 @@ jobs:
   # must. Reading the stack's outputs needs its state and passphrase and changes nothing, so
   # this runs with the read-only environment's secrets rather than the deploy's.
   verify:
-    name: Check dev from outside
+    name: Check staging from outside
     needs: deploy
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: infra-dev-ro
@@ -107,7 +116,7 @@ jobs:
 
       # The CI service token gets the checks through Access; it comes from the stack, so it's
       # never stored in GitHub, and is masked before anything can print it.
-      - name: Check dev from outside
+      - name: Check staging from outside
         env:
           PULUMI_STACK: dev
           PULUMI_STATE_ACCESS_KEY_ID: ${{ secrets.PULUMI_STATE_ACCESS_KEY_ID }}

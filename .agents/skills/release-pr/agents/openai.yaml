@@ -1,0 +1,10 @@
+interface:
+  display_name: "Release PR"
+  short_description: "Open the staging → main release PR"
+  default_prompt: "Use $release-pr to open the pull request promoting staging to main."
+
+policy:
+  # Deliberately false, unlike the other skills here. This one opens the pull
+  # request that moves production, so it should run because somebody asked for
+  # a release — never because a prompt happened to mention shipping.
+  allow_implicit_invocation: false

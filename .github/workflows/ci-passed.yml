@@ -1,0 +1,24 @@
+# Waits for CI's run on this commit and fails unless it passed. deploy.yml, staging.yml,
+# publish.yml and infra.yml's hand-started applies call it where they would otherwise run the
+# tests themselves: ci.yml starts on the same push, and is the one place the tests run.
+name: CI passed
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  wait:
+    name: Wait for CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/ci-gate.mjs wait
+        env:
+          GH_TOKEN: ${{ github.token }}

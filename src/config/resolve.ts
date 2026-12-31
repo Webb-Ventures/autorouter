@@ -6,6 +6,7 @@ import { loadCursor, loadVscode } from "./adapters/cursor.ts";
 import { loadCodex } from "./adapters/codex.ts";
 import { antigravityConfigPaths, loadAntigravity } from "./adapters/antigravity.ts";
 import { installedPluginsPath, loadPluginServers } from "./adapters/plugins.ts";
+import { listRouterPlugins, loadRouterPluginServers, routerPluginSources } from "./adapters/routerPlugins.ts";
 import { cmuxSocketPath, loadCmux } from "./adapters/cmux.ts";
 import { isSelfReference, normalizeServer, specKey } from "./adapters/shared.ts";
 import { mainCheckout } from "../workspace/trust.ts";
@@ -119,15 +120,17 @@ export async function resolveConfig(
 
   applyEnvOverrides(config);
 
-  const imported: ServerEntry[] = [];
-  const sources: string[] = [];
+  // The router's own plugins are its own config, so `import` does not gate them.
+  const own = await listRouterPlugins();
+  const imported: ServerEntry[] = await loadRouterPluginServers(own).catch(() => []);
+  const sources: string[] = await routerPluginSources();
   const loaders: Record<string, () => Promise<ServerEntry[]>> = {
     claude: () => loadClaude(cwd, install),
     cursor: () => loadCursor(cwd),
     vscode: () => loadVscode(cwd),
     codex: () => loadCodex(cwd),
     antigravity: () => loadAntigravity(),
-    plugins: () => loadPluginServers(install),
+    plugins: () => loadPluginServers(install, new Set(own.map((p) => p.key))),
     cmux: () => loadCmux(),
   };
   // The importers read unrelated files, so they run concurrently. Their results

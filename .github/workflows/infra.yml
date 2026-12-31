@@ -3,18 +3,19 @@ name: Infra
 # Pulumi CI for infra/pulumi, laid out as BTS's infra.yml: a stack is previewed read-only, and
 # applied only from the plan that preview saved.
 #
-#   pull request into main          ->  checks + preview dev, as a comment
-#   pull request into release/v*    ->  checks + preview production, as a comment
-#   called by dev.yml (main)        ->  checks + preview dev -> apply dev
-#   called by deploy.yml (release)  ->  checks + preview production -> apply production, once approved
-#   manual dispatch                 ->  checks + preview <stack> -> apply <stack> if `apply` is ticked
+#   pull request into staging       ->  preview dev, as a comment
+#   pull request into main          ->  preview production, as a comment
+#   called by staging.yml (staging) ->  preview dev -> apply dev
+#   called by deploy.yml (main)     ->  preview production -> apply production, once approved
+#   manual dispatch                 ->  preview <stack> -> apply <stack> if `apply` is ticked and CI passed
 #
-# Production changes only from a release branch (release/vX.Y.Z, RELEASING.md): the pull
-# request from main into it is where production's plan is read, and its merge is the push that
-# applies. A push to main applies dev and nothing else. The apply job checks the branch
-# itself, and the `-rw` environments' branch policies hold a branch's copy of this file to it.
+# The dev stack is the staging site, staging.autorouter.dev. Production changes only from main:
+# the release pull request, staging into main (RELEASING.md), is where production's plan is
+# read, and its merge is the push that applies. A push to staging applies dev and nothing else.
+# The apply job checks the branch itself, and the `-rw` environments' branch policies hold a
+# branch's copy of this file to it.
 #
-# There is no `push` trigger: deploy.yml and dev.yml own the push, because the page's deploy
+# There is no `push` trigger: deploy.yml and staging.yml own the push, because the page's deploy
 # has to come after the apply, and two workflows started by one push cannot order themselves.
 #
 # The apply is held to the plan its own preview saved (`--save-plan` / `up --plan`), so the
@@ -32,9 +33,9 @@ name: Infra
 #   | environment           | branches   | approval           | CLOUDFLARE_API_TOKEN |
 #   | --------------------- | ---------- | ------------------ | -------------------- |
 #   | infra-production-ro   | any        | none               | read                 |
-#   | infra-production-rw   | release/v* | required reviewers | edit                 |
+#   | infra-production-rw   | main       | required reviewers | edit                 |
 #   | infra-dev-ro          | any        | none               | read                 |
-#   | infra-dev-rw          | main       | none               | edit                 |
+#   | infra-dev-rw          | staging    | none               | edit                 |
 #
 # Each holds PULUMI_STATE_ACCESS_KEY_ID, PULUMI_STATE_SECRET_ACCESS_KEY, PULUMI_CONFIG_PASSPHRASE,
 # CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (infra/pulumi/README.md, "Deploying from CI").
@@ -47,7 +48,7 @@ name: Infra
 
 on:
   pull_request:
-    branches: [main, "release/v*"]
+    branches: [staging, main]
     paths:
       - "infra/pulumi/**"
       - "pnpm-lock.yaml"
@@ -77,7 +78,7 @@ on:
         required: true
         options: [production, dev]
       apply:
-        description: Apply the plan the preview saves (production from a release branch, dev from main)
+        description: Apply the plan the preview saves (production from main, dev from staging)
         type: boolean
         default: false
 
@@ -85,39 +86,27 @@ permissions:
   contents: read
 
 # A pull request has no inputs: its base branch says which stack, production for a pull
-# request into a release branch and dev for any other. A job's `environment` and
+# request into main and dev for any other. A job's `environment` and
 # `concurrency` cannot read `env`, so they derive the name again.
 env:
-  PULUMI_STACK: ${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}
+  PULUMI_STACK: ${{ inputs.stack || (github.base_ref == 'main' && 'production' || 'dev') }}
   # `up --plan` is hidden without it.
   PULUMI_EXPERIMENTAL: "true"
   PULUMI_SKIP_UPDATE_CHECK: "true"
 
 jobs:
-  # Everything that can fail without credentials: the type-checker and the program's tests.
+  # The program's type-check and tests are ci.yml's, which a pull request needs to merge and
+  # deploy.yml and staging.yml wait for. An apply started by hand waits for them here.
   checks:
-    name: Static checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
-      - name: Typecheck
-        run: pnpm --filter @autorouter/infra run typecheck
-      - name: Test
-        run: pnpm --filter @autorouter/infra test
+    if: github.event_name == 'workflow_dispatch' && inputs.apply
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
 
   preview:
-    name: Preview / ${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}
-    needs: checks
+    name: Preview / ${{ inputs.stack || (github.base_ref == 'main' && 'production' || 'dev') }}
     # A call or a dispatch always previews. A pull request does once the environments are set
     # up, and never from a fork, which gets no secrets.
     if: >-
@@ -128,7 +117,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    environment: infra-${{ inputs.stack || (startsWith(github.base_ref, 'release/') && 'production' || 'dev') }}-ro
+    environment: infra-${{ inputs.stack || (github.base_ref == 'main' && 'production' || 'dev') }}-ro
     # A called or dispatched preview and its apply hold the stack's group, so no other apply
     # moves the state between a plan and its apply, and neither is cancelled once started. A
     # pull request's preview waits in a group of its own, where a newer push's cancels it.
@@ -288,15 +277,16 @@ jobs:
 
   apply:
     name: Apply / ${{ inputs.stack }}
-    needs: preview
-    # Never on a pull request, and only from the stack's own branch: production from a release
-    # branch, dev from main. The environment's branch policy is what holds a branch's copy of
-    # this file to that, and the check here says so before the environment refuses. `has_changes != 'false'`: only a preview that said there
-    # is nothing to do skips the apply.
+    needs: [checks, preview]
+    # Never on a pull request, and only from the stack's own branch: production from main, dev
+    # from staging. The environment's branch policy is what holds a branch's copy of this file
+    # to that, and the check here says so before the environment refuses.
+    # `has_changes != 'false'`: only a preview that said there is nothing to do skips the apply.
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request' && inputs.apply
-      && ((inputs.stack == 'production' && startsWith(github.ref, 'refs/heads/release/v'))
-      || (inputs.stack == 'dev' && github.ref == 'refs/heads/main'))
+      && ((inputs.stack == 'production' && github.ref == 'refs/heads/main')
+      || (inputs.stack == 'dev' && github.ref == 'refs/heads/staging'))
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
       && needs.preview.result == 'success' && needs.preview.outputs.has_changes != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
