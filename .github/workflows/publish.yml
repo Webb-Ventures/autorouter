@@ -21,6 +21,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Neither job that publishes tests anything itself.
+  checks:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
+
   prepare:
     name: Which version?
     # Never staging's pushes: those are pre-releases (below). The jobs after this one need it,
@@ -68,7 +77,7 @@ jobs:
           echo "### Releasing v$version from ${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    needs: prepare
+    needs: [checks, prepare]
     # `tag` and `release` need this job, so they are skipped with it.
     if: needs.prepare.outputs.newer == 'true'
     runs-on: ubuntu-latest
@@ -128,21 +137,10 @@ jobs:
       - name: Check release metadata
         run: node .github/scripts/check-release-metadata.mjs "${{ needs.prepare.outputs.tag }}"
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Test
-        run: pnpm test
-
       - name: Build
         run: pnpm run build
 
-      # The file about to be published, through the tests that launch the real router.
-      - name: Test the built CLI
-        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
-        env:
-          AUTOROUTER_TEST_CLI: dist/cli.js
-
+      # CI tested this source and a build of it. This build differs by its version alone.
       - name: Smoke-test the Node build
         run: node dist/cli.js --version
 
@@ -298,7 +296,7 @@ jobs:
 
   prerelease:
     name: Pre-release to npm (dev)
-    needs: changes
+    needs: [checks, changes]
     if: needs.changes.outputs.package == 'true'
     runs-on: ubuntu-latest
     env:
@@ -356,19 +354,8 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Test
-        run: pnpm test
-
       - name: Build
         run: pnpm run build
-
-      - name: Test the built CLI
-        run: pnpm exec vitest run test/serve.test.ts test/roots.test.ts
-        env:
-          AUTOROUTER_TEST_CLI: dist/cli.js
 
       - name: Smoke-test the Node build
         env:

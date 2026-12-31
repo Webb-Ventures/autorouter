@@ -85,7 +85,7 @@ the record in the dashboard first, then run the workflow again.
 
 Three workflows, laid out as BTS's (`bts-backend` and `bts-platform`, `infra.yml`):
 
-- **`infra.yml`** is all of Pulumi in CI: static checks, a read-only preview that saves its
+- **`infra.yml`** is all of Pulumi in CI: a read-only preview that saves its
   plan, and an apply held to that plan. It has no `push` trigger. Pull requests start it, and
   the two below call it.
 - **`staging.yml`** (`staging`) calls it for `dev`, then deploys the page and checks it ("The
@@ -105,12 +105,13 @@ nothing else; a pull request deploys nothing. Two things hold that, each on its 
 per stack, rewritten on each push: into `staging` it is dev's, and into `main` (the
 pull request that releases, from `staging`) it is production's. Pull requests from forks get
 none: they have no secrets. Until the repository variable `INFRA_PREVIEW_ON_PULL_REQUEST` is
-`true` nothing is previewed and the checks still run.
+`true` nothing is previewed. The type-check and tests are `ci.yml`'s, on every pull request.
 
 **A merge into `main`** that touches `site/`, `infra/pulumi/` or the lockfile (or
 Actions → Deploy → Run workflow, on `main`) runs, in order:
 
-1. **Checks**: all of `ci.yml`, as on a pull request.
+1. **Checks**: waits for `ci.yml` to pass on the commit. It tests only what no earlier run
+   has (`RELEASING.md`, "What a merge to main does").
 2. **Preview / production**: `pulumi preview --save-plan`, with the plan in the job's summary.
    A plan that deletes or replaces a resource is refused here unless
    `expected-deletions.json` lists it (below).
@@ -248,8 +249,8 @@ Set it up once:
 
 - **A pull request into `staging`** that touches `infra/pulumi/` gets the dev stack's plan,
   as a comment.
-- **A merge to `staging`** that touches `site/`, `infra/pulumi/` or the lockfile runs `ci.yml`,
-  previews the dev stack and applies that plan, deploys the page to `autorouter-web-dev`, and
+- **A merge to `staging`** that touches `site/`, `infra/pulumi/` or the lockfile waits
+  for `ci.yml`, previews the dev stack and applies that plan, deploys the page to `autorouter-web-dev`, and
   runs `scripts/check-dev.sh`: a request without a token must not get the page, and one with
   the stack's CI service token must get it, with the no-index header. No approval: it is staging.
 

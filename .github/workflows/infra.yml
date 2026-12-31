@@ -3,11 +3,11 @@ name: Infra
 # Pulumi CI for infra/pulumi, laid out as BTS's infra.yml: a stack is previewed read-only, and
 # applied only from the plan that preview saved.
 #
-#   pull request into staging       ->  checks + preview dev, as a comment
-#   pull request into main          ->  checks + preview production, as a comment
-#   called by staging.yml (staging) ->  checks + preview dev -> apply dev
-#   called by deploy.yml (main)     ->  checks + preview production -> apply production, once approved
-#   manual dispatch                 ->  checks + preview <stack> -> apply <stack> if `apply` is ticked
+#   pull request into staging       ->  preview dev, as a comment
+#   pull request into main          ->  preview production, as a comment
+#   called by staging.yml (staging) ->  preview dev -> apply dev
+#   called by deploy.yml (main)     ->  preview production -> apply production, once approved
+#   manual dispatch                 ->  preview <stack> -> apply <stack> if `apply` is ticked and CI passed
 #
 # The dev stack is the staging site, staging.autorouter.dev. Production changes only from main:
 # the release pull request, staging into main (RELEASING.md), is where production's plan is
@@ -95,30 +95,18 @@ env:
   PULUMI_SKIP_UPDATE_CHECK: "true"
 
 jobs:
-  # Everything that can fail without credentials: the type-checker and the program's tests.
+  # The program's type-check and tests are ci.yml's, which a pull request needs to merge and
+  # deploy.yml and staging.yml wait for. An apply started by hand waits for them here.
   checks:
-    name: Static checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - run: pnpm install --frozen-lockfile --filter @autorouter/infra
-      - name: Typecheck
-        run: pnpm --filter @autorouter/infra run typecheck
-      - name: Test
-        run: pnpm --filter @autorouter/infra test
+    if: github.event_name == 'workflow_dispatch' && inputs.apply
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
 
   preview:
     name: Preview / ${{ inputs.stack || (github.base_ref == 'main' && 'production' || 'dev') }}
-    needs: checks
     # A call or a dispatch always previews. A pull request does once the environments are set
     # up, and never from a fork, which gets no secrets.
     if: >-
@@ -289,7 +277,7 @@ jobs:
 
   apply:
     name: Apply / ${{ inputs.stack }}
-    needs: preview
+    needs: [checks, preview]
     # Never on a pull request, and only from the stack's own branch: production from main, dev
     # from staging. The environment's branch policy is what holds a branch's copy of this file
     # to that, and the check here says so before the environment refuses.
@@ -298,6 +286,7 @@ jobs:
       ${{ !cancelled() && github.event_name != 'pull_request' && inputs.apply
       && ((inputs.stack == 'production' && github.ref == 'refs/heads/main')
       || (inputs.stack == 'dev' && github.ref == 'refs/heads/staging'))
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
       && needs.preview.result == 'success' && needs.preview.outputs.has_changes != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

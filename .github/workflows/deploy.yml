@@ -39,7 +39,11 @@ jobs:
   checks:
     # Never from another branch, whatever started the run (workflow_dispatch can pick any).
     if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
+    # The called workflow reads CI's runs.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci-passed.yml
 
   # The domains, and the Worker they attach to: previewed, then applied from that preview's
   # plan once approved. A Worker that is already deployed is left alone, so most deploys plan
@@ -49,9 +53,11 @@ jobs:
     needs: checks
     if: github.ref == 'refs/heads/main'
     # A called workflow's token is capped by the caller's permissions, and infra.yml's comment
-    # job asks for pull-requests: write, though it runs on pull requests alone.
+    # job asks for pull-requests: write, though it runs on pull requests alone. Its wait for CI
+    # asks for actions: read.
     permissions:
       contents: read
+      actions: read
       pull-requests: write
     uses: ./.github/workflows/infra.yml
     with:
