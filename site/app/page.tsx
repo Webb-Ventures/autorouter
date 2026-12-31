@@ -149,7 +149,7 @@ const STEPS = [
     code: (
       <>
         <span className="fn">find_capabilities</span>
-        {'({ query:\n  "inspect recent deployment errors" })'}
+        {'({ query:\n  "inspect recent deployment errors"\n})'}
       </>
     ),
   },
@@ -159,7 +159,7 @@ const STEPS = [
     code: (
       <>
         <span className="fn">describe_capability</span>
-        {'({\n  id: "mcp:deployments/get_logs" })'}
+        {'({\n  id: "mcp:deployments/get_logs"\n})'}
       </>
     ),
   },
