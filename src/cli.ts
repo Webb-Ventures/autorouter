@@ -33,7 +33,7 @@ import { cmdAdoptProject, cmdApprove, cmdRepair, cmdRestoreProject, projectFlag 
 import { cmdPlugin } from "./cli/plugin.ts";
 import { cmdSkill } from "./cli/skill.ts";
 
-const VERSION = "0.1.0";
+const VERSION = "0.3.18";
 
 const USAGE = `autorouter — one search tool instead of every tool
 
