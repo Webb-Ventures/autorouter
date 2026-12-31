@@ -51,16 +51,16 @@ test("production is the public site: its two hostnames on its Worker, and no Acc
 
 test("dev is one hostname on its own Worker", () => {
   const domains = of(dev, DOMAIN_TYPE);
-  expect(domains.map((d) => d.inputs.hostname)).toEqual(["dev.autorouter.dev"]);
+  expect(domains.map((d) => d.inputs.hostname)).toEqual(["staging.autorouter.dev"]);
   expect(domains[0]!.inputs.service).toBe(DEV.WEB.worker);
   expect(one(dev, "web-script").inputs.scriptName).toBe("autorouter-web-dev");
-  expect(dev.outputs.url).toBe("https://dev.autorouter.dev");
+  expect(dev.outputs.url).toBe("https://staging.autorouter.dev");
 });
 
 test("Access covers every dev hostname", () => {
   const app = one(dev, "gate-access");
   expect(app.inputs.type).toBe("self_hosted");
-  expect(app.inputs.domain).toBe("dev.autorouter.dev");
+  expect(app.inputs.domain).toBe("staging.autorouter.dev");
   expect(app.inputs.destinations.map((d: { uri: string }) => d.uri)).toEqual(DEV.WEB.hostnames);
 });
 

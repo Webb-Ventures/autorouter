@@ -2,7 +2,7 @@
 # Sets up a stack from infra/pulumi/.env (copy .env.example), then previews it.
 #
 #   bash infra/pulumi/scripts/setup.sh                    # production: autorouter.dev
-#   PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh   # dev: dev.autorouter.dev, behind Access
+#   PULUMI_STACK=dev bash infra/pulumi/scripts/setup.sh   # the staging site, behind Access
 #
 # 1. Logs in to the autorouter-pulumi-state bucket and installs the providers.
 # 2. Creates the stack if it's missing and sets its config.
@@ -61,7 +61,7 @@ ok "config set (Pulumi.$PULUMI_STACK.yaml: commit it; its values are encrypted)"
 step "Preview"
 bash "$pulumi_dir/scripts/deploy.sh" preview
 if [ "$PULUMI_STACK" = dev ]; then
-  printf '\nNext: commit Pulumi.dev.yaml. A merge to main applies it and deploys the dev site (README.md, "The dev site").\n'
+  printf '\nNext: commit Pulumi.dev.yaml. A merge to staging applies it and deploys the staging site (README.md, "The staging site").\n'
 else
   printf '\nNext: commit Pulumi.production.yaml. A merge to main applies it and deploys the page once approved (README.md, "Deploying from CI").\n'
 fi

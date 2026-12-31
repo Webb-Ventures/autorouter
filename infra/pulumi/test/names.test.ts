@@ -30,7 +30,7 @@ test("wrangler's dev environment deploys to the dev stack's Worker, and says it 
 
 test("dev shares no Worker or hostname with production", () => {
   expect(DEV.WEB.worker).not.toBe(WEB.worker);
-  expect(DEV.WEB.hostnames).toEqual([`dev.${DOMAIN}`]);
+  expect(DEV.WEB.hostnames).toEqual([`staging.${DOMAIN}`]);
   for (const hostname of DEV.WEB.hostnames) expect(WEB.hostnames).not.toContain(hostname);
   expect(PRODUCTION.GATE).toBeNull();
   expect(DEV.GATE?.hostnames).toEqual(DEV.WEB.hostnames);

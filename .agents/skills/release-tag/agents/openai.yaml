@@ -1,0 +1,9 @@
+interface:
+  display_name: "Release tag"
+  short_description: "Pick a release's version and changelog, or finish one that failed"
+  default_prompt: "Use $release-tag to set the next release's version and changelog entry."
+
+policy:
+  # False, like release-pr: it decides what a published version is called, so it runs only
+  # because somebody asked for a release.
+  allow_implicit_invocation: false

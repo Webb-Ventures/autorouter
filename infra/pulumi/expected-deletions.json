@@ -1,4 +1,10 @@
 {
   "production": [],
-  "dev": []
+  "dev": [
+    {
+      "urn": "urn:pulumi:dev::autorouter::cloudflare:index/workersCustomDomain:WorkersCustomDomain::web-domain-dev.autorouter.dev",
+      "op": "delete",
+      "why": "the site the staging branch deploys moved to staging.autorouter.dev"
+    }
+  ]
 }
