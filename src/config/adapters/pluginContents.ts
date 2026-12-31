@@ -37,10 +37,12 @@ type Manifest = Record<string, unknown>;
 export async function readPluginContents(
   plugin: InstalledPlugin,
   install: ClaudeInstall = claudeInstall(),
+  /** The plugin's marketplace entry, for a plugin Claude Code did not install. */
+  ownEntry?: Record<string, unknown>,
 ): Promise<PluginContents> {
   const root = plugin.root;
   const manifest = (await readJson<Manifest>(join(root, ".claude-plugin", "plugin.json"))) ?? {};
-  const entry = (await marketplaceEntry(plugin, install)) ?? {};
+  const entry = ownEntry ?? (await marketplaceEntry(plugin, install)) ?? {};
   const declared = (key: string): unknown[] => [...shapes(field(manifest, key)), ...shapes(field(entry, key))];
 
   const unroutable: PluginContents["unroutable"] = [];
@@ -135,7 +137,7 @@ function field(obj: Manifest, key: string): unknown {
 }
 
 /** A component value is a path, an inline object, or an array of either. */
-function shapes(value: unknown): Array<string | Record<string, unknown>> {
+export function shapes(value: unknown): Array<string | Record<string, unknown>> {
   const list = Array.isArray(value) ? value : value == null ? [] : [value];
   return list.filter(
     (v): v is string | Record<string, unknown> =>
@@ -210,7 +212,7 @@ async function filesNamed(root: string, path: string, ext: string): Promise<stri
 }
 
 /** "./x/y" → "x/y"; paths Claude Code refuses to load (absolute, "..") → null. */
-function rel(path: string): string | null {
+export function rel(path: string): string | null {
   if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) return null;
   return path.replace(/^\.\//, "").replace(/\/+$/, "") || ".";
 }

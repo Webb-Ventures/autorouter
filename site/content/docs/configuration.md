@@ -68,7 +68,7 @@ The first of these that exists is used:
 | --- | --- | --- |
 | `autoAdopt` | `true` | Moves a server added to a client's config behind the router |
 | `autoAdoptProject` | `true` | Routes the current repo's `.mcp.json` servers and skills. See [Repo skills and servers](/docs/repo-skills-and-servers) |
-| `skillUpdateHours` | `6` | How often a running session checks the repositories skills were added from (`autorouter skill add owner/repo`, `autorouter skill adopt`) and updates the ones that changed. `0` turns it off |
+| `skillUpdateHours` | `6` | How often a running session checks the repositories skills and plugins were added from (`autorouter skill add owner/repo`, `autorouter skill adopt`, `autorouter plugin install`) and updates the ones that changed. `0` turns it off |
 | `allowAddServer` | `false` | Exposes the `add_server` tool to the model |
 | `watchSec` | `5` | How often a running session looks for config changes. `0` means only when a request arrives |
 

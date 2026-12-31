@@ -257,8 +257,8 @@ the user something can't be done.
 Run a hit with \`call_capability\`. \`describe_capability\` returns a full
 schema, or a skill's instructions; reading them is how a skill runs.
 
-Install MCP servers with \`autorouter add\`, not the harness's own command, which
-loads every tool into context.
+Install MCP servers with \`autorouter add\` and plugins with \`autorouter plugin
+install\`, not the harness's own commands, which load every tool into context.
 <!-- /autorouter -->`;
 
 async function promptModel(harness: Harness, suggested: string | null): Promise<string | null> {
