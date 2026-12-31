@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the dev site from outside, as the dev workflow does after each deploy:
+# Checks the staging site from outside, as staging.yml does after each deploy:
 #
 #   CF_ACCESS_CLIENT_ID=… CF_ACCESS_CLIENT_SECRET=… bash infra/pulumi/scripts/check-dev.sh
 #
@@ -8,10 +8,10 @@
 # this script through Access and nothing else.
 #
 # Checks that Access turns away a request without the token, lets one with it through to the
-# page, and that the dev site asks not to be indexed.
+# page, and that the site asks not to be indexed.
 set -euo pipefail
 
-web=${DEV_WEB:-https://dev.autorouter.dev}
+web=${DEV_WEB:-https://staging.autorouter.dev}
 : "${CF_ACCESS_CLIENT_ID:?set CF_ACCESS_CLIENT_ID (the dev CI service token)}"
 : "${CF_ACCESS_CLIENT_SECRET:?set CF_ACCESS_CLIENT_SECRET (the dev CI service token)}"
 

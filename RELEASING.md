@@ -1,19 +1,21 @@
 # Releasing
 
-Publishing is driven entirely by a release branch. Pushing `release/vX.Y.Z` runs
-[`.github/workflows/publish.yml`](.github/workflows/publish.yml), which publishes
-the branch version into `package.json` and the matching release metadata, commits
-that update to the branch, publishes to npm and the
-[MCP registry](https://registry.modelcontextprotocol.io), creates the matching
-`vX.Y.Z` tag, and cuts a GitHub release. The tag is only created after both
-registries accept the release, so a failed publish never tags an unpublished
-commit.
+Two branches publish, and both do it from
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml):
 
-Nothing is released from `main`. Merging to `main` publishes a pre-release build to npm
-under the `dev` tag and deploys the dev site, and that is all: `latest` on npm, the MCP
-registry, the tag, the GitHub release and [autorouter.dev](https://autorouter.dev) change only
-when `main` is merged into a release branch. See [Pre-releases from main](#pre-releases-from-main)
-and [What a release branch does](#what-a-release-branch-does).
+| Branch | A merge into it | npm | Site |
+|---|---|---|---|
+| `staging` | a feature or fix, by pull request | `X.Y.Z-dev.N`, tagged `dev` | [staging.autorouter.dev](https://staging.autorouter.dev), behind Cloudflare Access |
+| `main` | a release: `staging`, by pull request | `X.Y.Z`, tagged `latest` | [autorouter.dev](https://autorouter.dev), once approved |
+
+A release publishes to npm and the
+[MCP registry](https://registry.modelcontextprotocol.io), then creates the matching `vX.Y.Z`
+tag and a GitHub release. The tag is only created after both registries accept the release, so
+a failed publish never tags an unpublished commit.
+
+`latest` on npm, the MCP registry, the tags, the GitHub releases and autorouter.dev change only
+from `main`. See [Pre-releases from staging](#pre-releases-from-staging) and
+[What a merge to main does](#what-a-merge-to-main-does).
 
 ## One-time setup
 
@@ -88,8 +90,33 @@ case-sensitively against the GitHub organization returned by OIDC.
 
 ## Cutting a release
 
-The version comes from the release branch name. The workflow writes it to all
-three version-bearing files and commits the result before publishing:
+Open a pull request from `staging` into `main` and merge it with a **merge commit**. That is
+the whole release. The `release-pr` skill (`.agents/skills/release-pr`) opens it, with a table
+of the pull requests it ships:
+
+```sh
+gh pr create --base main --head staging --title "release v0.3.17: …"
+```
+
+Squashing it would put the release on `main` as a new commit `staging` doesn't have, and the
+next release would list all of its changes again.
+
+### The version
+
+`publish.yml` chooses it (`.github/scripts/release-version.mjs`):
+
+1. `package.json`'s own version, when it is ahead of the newest tag;
+2. otherwise the newest tag bumped: a patch, or what the merged pull request's label
+   `release:minor` or `release:major` says.
+
+So a patch release needs nothing. For any other, set the version on `staging` first, through a
+pull request (the `release-tag` skill does this, and the changelog heading with it):
+
+```sh
+node .github/scripts/set-release-version.mjs 0.4.0
+```
+
+That writes all three version-bearing files, which CI checks agree:
 
 | file | field |
 |---|---|
@@ -97,67 +124,47 @@ three version-bearing files and commits the result before publishing:
 | `server.json` | `version` **and** `packages[0].version` |
 | `src/cli.ts` | `const VERSION` |
 
-```sh
-VERSION=0.2.0
+For a version the workflow chose itself, it writes the same files in the runner's checkout
+before it publishes, and commits them on the tag: `vX.Y.Z` is one `chore(release)` commit on
+top of the `main` it released. `main` never gets that commit, so its `package.json` usually
+shows an older version than npm does.
 
-# 1. move the Unreleased section of CHANGELOG.md under a new heading
+### Hotfixes
 
-# 2. check locally
-pnpm test && pnpm run typecheck && pnpm run build
+A pull request straight into `main` is a release too. Merge `main` back into `staging`
+afterwards, or the next release brings the bug back.
 
-# 3. commit, create the release branch, and push it
-git commit -am "Release v$VERSION"
-git switch -c "release/v$VERSION"
-git push -u origin "release/v$VERSION"
-```
-
-The workflow derives the version from the branch name, synchronizes the three
-version declarations, and pushes a `chore(release)` commit when they changed. It
-then checks the result and runs the tests and build *before* publishing anything,
-because npm versions and git tags are immutable once out.
-
-Any later push to the same release branch starts the workflow again. Once its tag
-exists, it must still point to that branch's commit; the workflow refuses to move
-an existing release tag.
-
-## What a release branch does
-
-The push that releases is `main` arriving on `release/vX.Y.Z`: either the branch pushed from
-`main`'s head as above, or a pull request from `main` into a release branch that already
-exists, merged. The pull request is the better of the two when the site's infrastructure
-changed, because it gets the production stack's plan as a comment before anything is merged
-(`infra/pulumi/README.md`, "Deploying from CI").
+## What a merge to main does
 
 That push starts two workflows:
 
-- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release.
+- **`publish.yml`**: npm (`latest`), the MCP registry, the tag and the GitHub release. It runs
+  the tests and build *before* publishing anything, because npm versions and git tags are
+  immutable once out. **It asks for no approval**: the merge is the decision.
 - **`deploy.yml`**: the production Pulumi stack and the page at autorouter.dev, when the site,
-  its infrastructure or the lockfile changed. It waits for a reviewer.
+  its infrastructure or the lockfile changed. It waits for a reviewer. The release pull request
+  gets the stack's plan as a comment before anything is merged (`infra/pulumi/README.md`,
+  "Deploying from CI").
 
-Neither starts from `main`, a pull request or a tag, and every job of `deploy.yml` checks that
-it is on a release branch, so a run started by hand from another branch does nothing.
+Neither starts from `staging`, a pull request or a tag, and every job checks that it is on
+`main`, so a run started by hand from another branch does nothing.
 
-**A release branch with nothing new releases nothing.** Both workflows first ask
-`.github/scripts/release-gate.mjs` whether the branch holds anything the latest release
-doesn't. It doesn't when its commit is already part of an earlier release, or when its files
-are those of the latest one: a branch made by hand at an old commit, or one opened at the
-last release with `main` not merged in yet. The run then ends green, having published and
-deployed nothing, so old code can't go out as a new version.
+**A `main` with nothing new publishes nothing.** `publish.yml` first asks
+`.github/scripts/release-gate.mjs` whether `main` holds anything the latest release doesn't.
+If its commit is already part of a release, or its files are those of the latest one, the run
+ends green having published nothing.
 
-A release branch can be opened without starting anything by giving its first commit a message
-containing `[skip ci]`; merging `main` into it is then the first push that runs.
+Up to v0.3.16, releases went out from `release/vX.Y.Z` branches, with `main` in the place
+`staging` has now. Those branches are kept because their tags point into them; pushing to one
+runs the workflows as they were on it, so don't.
 
-The `chore(release)` version commit is pushed by `publish.yml` with the workflow's own token,
-and GitHub starts no workflow for a push made with that token. So it neither publishes again
-nor deploys the site a second time.
+## Pre-releases from staging
 
-## Pre-releases from main
-
-Changes land on `main` by pull request. Every push to it that changes the package (a merged pull
-request, usually) runs the same `publish.yml` and publishes a pre-release build to npm:
+Changes land on `staging` by pull request. Every push to it that changes the package (a merged
+pull request, usually) publishes a pre-release build to npm:
 
 ```sh
-npx autorouter-mcp@dev --version       # autorouter 0.3.9-dev.57
+npx autorouter-mcp@dev --version       # autorouter 0.3.17-dev.57
 npm install -g autorouter-mcp@dev
 ```
 
@@ -175,25 +182,27 @@ npm install -g autorouter-mcp@dev
 - It runs the same typecheck, tests, build and built-CLI tests as a release before publishing.
 
 It uses the same trusted publisher as a release (same workflow file, no environment), so
-there is nothing more to set up on npmjs.com. That also means anyone who can push to `main`
-can publish a `dev` build: keep the branch protected (require a pull request).
+there is nothing more to set up on npmjs.com. That also means anyone who can push to `staging`
+can publish a `dev` build, and anyone who can push to `main` a release: keep both protected
+(require a pull request).
 
 Re-running a run publishes nothing new: the version is the run's, and it is already on npm.
 To take a bad build out of circulation, point the tag back at a good one
 (`npm dist-tag add autorouter-mcp@<version> dev`) or deprecate it (`npm deprecate`).
 
-The same push deploys the dev site, `dev.autorouter.dev`, when the site or its infrastructure
-changed (`infra/pulumi/README.md`, "The dev site"). Production is not touched.
+The same push deploys the staging site when the site or its infrastructure changed
+(`infra/pulumi/README.md`, "The staging site"). Production is not touched.
 
 ## If it fails halfway
 
-- **Failed before `npm publish`** — fix the release branch and push it again.
-  Nothing was published or tagged.
-- **npm succeeded, the registry step failed** — do not bump the npm version. Fix
-  the release branch and push again, or run **Actions → Publish → Run workflow**
-  with the same tag. The workflow detects the existing npm version and skips
-  publishing it again when its `mcpName` matches; `mcp-publisher` can then retry
-  the registry release.
+- **Failed before `npm publish`** — nothing was published or tagged, and the version was not
+  used. Re-run the failed jobs, or fix it through `staging` and release again.
+- **npm succeeded, a later step failed** — on the run's page, **Re-run failed jobs**. The
+  workflow sees the version is on npm, skips publishing it again when its `mcpName` and commit
+  match, and goes on to the registry, the tag and the GitHub release.
+- **"already on npm, published from …"** — an earlier release reached npm and never got its
+  tag, and this one would take the same number for different code. Finish the earlier run
+  first (above), then run this one again.
 - **Registry `403 Forbidden` with a differently cased allowed namespace** — set
   `package.json#mcpName` and `server.json#name` to the exact namespace reported
   by the registry. GitHub organization casing is significant. If npm already

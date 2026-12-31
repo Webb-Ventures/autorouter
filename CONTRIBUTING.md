@@ -35,12 +35,12 @@ reaching for a runtime's own API. A test in `test/proc.test.ts` enforces this.
 
 ## Branches
 
-Open pull requests against `main`. A merge there publishes a pre-release build to npm
-(`autorouter-mcp@dev`), so a change can be tried before it is released, and deploys the dev
-site (`dev.autorouter.dev`, behind Cloudflare Access) when the site or its infrastructure
-changed. Nothing else leaves `main`: a release, [autorouter.dev](https://autorouter.dev)
-included, goes out only when `main` is merged into a `release/vX.Y.Z` branch, and the site
-after a reviewer approves. [RELEASING.md](RELEASING.md) has the details.
+Open pull requests against `staging`, and branch from it. A merge there publishes a
+pre-release build to npm (`autorouter-mcp@dev`), so a change can be tried before it is
+released, and deploys the staging site (`staging.autorouter.dev`, behind Cloudflare Access)
+when the site or its infrastructure changed. Nothing else leaves `staging`: a release goes out
+when a maintainer merges `staging` into `main`, and [autorouter.dev](https://autorouter.dev)
+with it, after a reviewer approves. [RELEASING.md](RELEASING.md) has the details.
 
 ## Before opening a PR
 

@@ -1216,11 +1216,11 @@ from the same files.
 links, and `.github/FUNDING.yml` gives the same address to the repository's Sponsor button. `pnpm --filter @autorouter/site run favicon` redraws
 `site/public/favicon.ico` after a change to the mark.
 
-Its domains are managed by Pulumi. A merge to `main` deploys the dev site,
-`dev.autorouter.dev`, which is behind Cloudflare Access (`.github/workflows/dev.yml`).
-[autorouter.dev](https://autorouter.dev) itself changes only with a release: merging `main`
-into a `release/vX.Y.Z` branch applies the stack and deploys the page once a reviewer approves
-the run (`.github/workflows/deploy.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
+Its domains are managed by Pulumi. A merge to `staging` deploys the staging
+site, `staging.autorouter.dev`, which is behind Cloudflare Access
+(`.github/workflows/staging.yml`). [autorouter.dev](https://autorouter.dev) itself changes only
+with a release: merging `staging` into `main` applies the stack and deploys the page once a
+reviewer approves the run (`.github/workflows/deploy.yml`). See [infra/pulumi/README.md](infra/pulumi/README.md) for
 the first-time setup.
 
 ## Licence

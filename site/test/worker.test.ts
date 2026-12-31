@@ -81,18 +81,18 @@ test("production does not ask to be left out of search", async () => {
   expect(await robots.text()).toBe("Allow: /");
 });
 
-test("the dev site asks not to be indexed, on every response", async () => {
+test("the staging site asks not to be indexed, on every response", async () => {
   const dev = (options?: Parameters<typeof env>[0]) => ({ ...env(options), STAGE: "dev" });
   for (const e of [dev(), dev({ status: 404 }), dev({ status: 304, type: "text/html" })]) {
-    const res = await worker.fetch(new Request("https://dev.autorouter.dev/llms.txt"), e);
+    const res = await worker.fetch(new Request("https://staging.autorouter.dev/llms.txt"), e);
     expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
   }
 });
 
-test("the dev site's robots.txt turns every crawler away, whatever the build's says", async () => {
+test("the staging site's robots.txt turns every crawler away, whatever the build's says", async () => {
   const e = { ...env({ body: "Allow: /" }), STAGE: "dev" };
-  const res = await worker.fetch(new Request("https://dev.autorouter.dev/robots.txt"), e);
+  const res = await worker.fetch(new Request("https://staging.autorouter.dev/robots.txt"), e);
   expect(res.status).toBe(200);
   expect(await res.text()).toMatch(/^User-agent: \*\nDisallow: \/$/m);
   expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");

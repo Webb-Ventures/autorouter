@@ -1,11 +1,11 @@
 // autorouter.dev's Cloudflare account: everything except the Worker's code, which
 // wrangler deploys (`pnpm run deploy` in site/). Two stacks run this program, each with
 // its own Worker and hostnames: `production` (autorouter.dev, www) and `dev`
-// (dev.autorouter.dev). src/names.ts names them.
+// (the staging site, staging.autorouter.dev). src/names.ts names them.
 //
 // - Website Worker (site/): its hostnames as custom domains. A custom domain makes its
 //   own DNS record and certificate. The production Worker sends www to the bare domain.
-// - Dev only: Cloudflare Access on the dev hostname. People sign in as one of mergepond's
+// - Dev only: Cloudflare Access on the staging hostname. People sign in as one of mergepond's
 //   staging admins (that stack's policy, attached here); CI's checks show a service token.
 //   Nobody else gets as far as the Worker.
 //
@@ -28,7 +28,7 @@ const webScript = new WorkerScript("web-script", { accountId, scriptName: WEB.wo
 /**
  * The dev gate: one Access application over every dev hostname. Mergepond's staging admins
  * sign in; the CI token gets through without a person (Access's "Service Auth"), for the
- * checks the dev workflow runs after each deploy. As mergepond's staging gate.
+ * checks staging.yml runs after each deploy. As mergepond's staging gate.
  */
 function devGate(gate: NonNullable<typeof GATE>) {
   const ciToken = new cloudflare.ZeroTrustAccessServiceToken("ci-token", {
@@ -86,7 +86,7 @@ export const hostnames = pulumi.all(domains.map((d) => d.hostname));
 export const url = `https://${WEB.hostnames[0]}`;
 
 // Dev only (left out of production's outputs). The token's secret is a Pulumi secret: read it
-// with `pulumi stack output --show-secrets`, as the dev workflow does for its checks.
+// with `pulumi stack output --show-secrets`, as staging.yml does for its checks.
 export const ciAccessClientId = gate?.ciToken.clientId;
 export const ciAccessClientSecret = gate ? pulumi.secret(gate.ciToken.clientSecret) : undefined;
 export const ciAccessTokenExpiresAt = gate?.ciToken.expiresAt;

@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pre-release builds (`autorouter-mcp@dev`) are published from the `staging` branch, where
+  pull requests now go, and a release is `staging` merged into `main`. What `@dev` and
+  `@latest` mean to an install is the same.
 - The published `dist/cli.js` is bundled with esbuild instead of Bun. The source,
   the dependencies and their versions are the same; only the bundler differs.
 - A source checkout is now installed and built with pnpm

@@ -15,8 +15,9 @@ detail is not.
 
 Summarize everything the pull request carries, not the latest commit.
 
-1. **The base.** `main`, unless the branch is stacked on another branch or a
-   pull request already exists with a different base:
+1. **The base.** `staging`, unless the branch is stacked on another branch or a
+   pull request already exists with a different base. (Only `staging` itself is
+   merged into `main`, by the release pull request.)
 
    ```bash
    gh pr view --json number,baseRefName,title,body 2>/dev/null
