@@ -41,7 +41,7 @@ A search result carries each tool's full description and input schema, not a sum
 | `skill` | Every `SKILL.md` under your skill paths and in plugin `skills/` directories |
 | `command`, `agent` | Plugin `commands/*.md` and `agents/*.md` |
 
-Client configs are imported rather than duplicated: Claude Code's `~/.claude.json` and the repo's `.mcp.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, `~/.vscode/mcp.json`, Antigravity's `~/.gemini/config/mcp_config.json`, and installed Claude Code plugins. While the cmux terminal is running, its Computer Use server is picked up too. A command that would only open a desktop app, rather than start an MCP server, is never launched.
+Client configs are imported rather than duplicated: Claude Code's `~/.claude.json` and the repo's `.mcp.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, `~/.vscode/mcp.json`, Antigravity's `~/.gemini/config/mcp_config.json`, and installed Claude Code plugins. The router can also [install plugins itself](/docs/cli#the-router-s-own-plugins). While the cmux terminal is running, its Computer Use server is picked up too. A command that would only open a desktop app, rather than start an MCP server, is never launched.
 
 ## Servers start when they are needed
 

@@ -285,7 +285,7 @@ when one of its capabilities is first called.
 | kind                         | source                                                          |
 | ---------------------------- | --------------------------------------------------------------- |
 | `tool`, `prompt`, `resource` | every configured MCP server (following `nextCursor` pagination) |
-| `skill`                      | `**/SKILL.md` under your skill paths (below), plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) |
+| `skill`                      | `**/SKILL.md` under your skill paths (below), plugin `skills/` dirs and the router's [own skills](#skills-of-the-routers-own) and [plugins](#plugins-of-the-routers-own) |
 | `command`, `agent`           | plugin `commands/*.md` and `agents/*.md`                        |
 
 Plugin commands and agents are also republished as [slash commands](#slash-commands);
@@ -436,6 +436,53 @@ removed, so no harness lists it and `npx skills update` does not bring it back.
 All of that is saved under `~/.autorouter/adopted/npx-skills/` first. Skills a
 project installed (`.agents/skills`, `skills-lock.json`) are files in the repo
 and are left alone; the router already reads those folders.
+
+## Plugins of the router's own
+
+A Claude Code plugin does not have to be installed in Claude Code and then
+adopted. The router reads plugin marketplaces itself, with the same commands:
+
+```sh
+autorouter plugin marketplace add anthropics/claude-plugins-official
+autorouter plugin list --available
+autorouter plugin install linear@claude-plugins-official
+autorouter login linear:linear                              # when it says the server needs a sign-in
+```
+
+or in one step, `autorouter plugin install <plugin> --marketplace <owner/repo>`.
+The plugin's MCP servers, skills, commands and agents are then in the index for
+every harness. No harness config changes, so there is nothing to adopt, and
+running sessions find it within a few seconds.
+
+- **Marketplaces.** Any made for Claude Code: `owner/repo` (`@ref` or `#ref` for
+  a branch or tag), a git URL, a folder, or the URL of a `marketplace.json`. A
+  folder's own plugins are read in place, which suits one you are writing.
+- **What installing does.** The plugin is copied to `~/.autorouter/plugins`, its
+  Node packages are installed when it ships a lockfile (package scripts off),
+  and each of its servers is started once, to report whether it works or needs
+  a sign-in. Plugins it depends on in the same marketplace come with it.
+- **Options.** A plugin that asks for settings (`userConfig`) gets them with
+  `--config KEY=VALUE`; run `install` again to change one. They are stored in
+  `plugins.json`, readable by you alone. `--config 'token=${MY_TOKEN}'` keeps a
+  secret out of it, for an option used in a server's config.
+- **Auto-update.** Checked every `skillUpdateHours`, as
+  [skills](#from-a-github-repository-kept-up-to-date) are, and unlike Claude
+  Code this is on for every marketplace. `marketplace add … --no-update` turns
+  it off for one; `autorouter plugin update [--check]` does it now. A plugin the
+  marketplace pins to a commit moves when the marketplace moves it.
+- **What does not work.** Hooks, language servers, output styles, themes and
+  the like run inside Claude Code, and `install` says which of them a plugin
+  has. A plugin that is mostly those belongs in Claude Code. The router also
+  cannot fetch `npm`, `archive` or `command` sources.
+- **Already in Claude Code.** The router uses its own copy of a plugin that is
+  also installed there.
+
+`autorouter plugin remove <plugin>` takes one out with the data it saved
+(`--keep-data` keeps that); `plugin marketplace remove <name>` removes a
+marketplace and everything installed from it.
+
+A plugin's servers run on your machine with your permissions, in Claude Code or
+here. Install from marketplaces you trust.
 
 **Upgrading from an earlier version?** Before this, `adopt` emptied a repo's
 committed `.mcp.json` and moved its servers into the router's global config.
@@ -662,7 +709,7 @@ passes `reindex: true` to `find_capabilities` and gets the same thing.
   "confirm": ["database.execute_statement"], // first call is rejected, must re-issue
   "autoAdopt": true, // move servers added to a harness behind the router
   "autoAdoptProject": true, // route the current repo's .mcp.json servers and skills
-  "skillUpdateHours": 6, // how often skills from a repository are checked for updates; 0 = never
+  "skillUpdateHours": 6, // how often skills and plugins from a repository are checked for updates; 0 = never
   "allowAddServer": false, // expose the add_server tool to the model
   "watchSec": 5, // how often a running session looks for config changes; 0 = only on a request
   "promptMode": "commands", // slash commands: "all" | "commands" | "none"
@@ -915,6 +962,8 @@ autorouter skill list                               # shared, and this project's
 autorouter skill remove checklist --project
 autorouter skill dir --project                      # where this project's are kept
 autorouter skill add anthropics/skills --skill pdf  # from GitHub, kept up to date
+autorouter plugin marketplace add anthropics/claude-plugins-official
+autorouter plugin install linear@claude-plugins-official   # a plugin, without Claude Code
 autorouter skill update [--check]                   # check those repositories now
 autorouter skill adopt [--dry-run | --restore]      # take over what npx skills installed
 

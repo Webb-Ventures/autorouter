@@ -17,6 +17,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `autorouter plugin marketplace add <owner/repo>` and `autorouter plugin
+  install <plugin@marketplace>` install Claude Code plugins straight into the
+  router, instead of into Claude Code to be adopted from there. The plugin's MCP
+  servers, skills, commands and agents are indexed for every harness and no
+  harness config changes. Marketplaces can be a GitHub repository, any git URL, a
+  folder or a hosted `marketplace.json`. `install` starts each server once and
+  says which need a sign-in, installs the plugins it depends on, takes the
+  plugin's options with `--config KEY=VALUE`, and names what only Claude Code can
+  run (hooks, language servers). Plugins are kept up to date in the background
+  with skills (`skillUpdateHours`); `plugin update`, `list` and `remove` do the
+  rest. A plugin also installed in Claude Code is served from the router's copy.
 - `autorouter skill add owner/repo` adds skills from a GitHub repository (or any
   git URL: `owner/repo/folder`, `owner/repo@skill`, a GitHub link,
   `git@host:o/r.git`, with `#ref` for a branch, tag or commit; `--skill a,b`

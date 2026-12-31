@@ -20,13 +20,14 @@ export type RunResult = { stdout: string; stderr: string; code: number | null };
 export function run(
   command: string,
   args: string[],
-  opts: { input?: string; env?: Record<string, string | undefined>; timeoutMs?: number } = {},
+  opts: { input?: string; env?: Record<string, string | undefined>; cwd?: string; timeoutMs?: number } = {},
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
       // Never left out: a daemon session's values reach the child only in a copy.
       env: (opts.env as NodeJS.ProcessEnv | undefined) ?? childEnv(),
+      cwd: opts.cwd,
     });
 
     let stdout = "";

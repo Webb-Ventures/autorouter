@@ -56,9 +56,12 @@ export async function readPluginServers(root: string): Promise<Record<string, Ra
 
 export async function loadPluginServers(
   install: ClaudeInstall = claudeInstall(),
+  /** Keys of plugins the router has a copy of itself, which stands in for this one. */
+  own: ReadonlySet<string> = new Set(),
 ): Promise<ServerEntry[]> {
   const out: ServerEntry[] = [];
   for (const plugin of await listInstalledPlugins(install)) {
+    if (own.has(plugin.key)) continue;
     for (const [name, raw] of Object.entries(await readPluginServers(plugin.root))) {
       const e = normalizeServer(`${plugin.name}:${name}`, withPluginRoot(raw, plugin.root), "plugins");
       if (!e) continue;

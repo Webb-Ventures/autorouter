@@ -27,6 +27,7 @@ import { runAutoAdopt } from "../cli/adopt.ts";
 import { runProjectAdopt } from "../workspace/project.ts";
 import { workspaceRoot } from "../workspace/root.ts";
 import { projectSkillsDir, sharedSkillsDir } from "../workspace/ownSkills.ts";
+import { updatePlugins } from "../workspace/pluginSources.ts";
 import { updateSkillSources } from "../workspace/skillSources.ts";
 import { describeSpec, parseAddSpec, runAdd, type AddSpec } from "../cli/add.ts";
 import { planSet, runSet, type SetSpec } from "../cli/set.ts";
@@ -495,7 +496,7 @@ export async function runSession(
   watcher?.unref();
 
   /**
-   * Keeps skills that came from a repository current. Each source is checked
+   * Keeps skills and plugins that came from a repository current. Each source is checked
    * at most every skillUpdateHours, whichever session gets there first (the
    * check takes a lock and records when it ran), so many open sessions cost
    * one `git ls-remote` per repository per period. A changed skill is
@@ -515,9 +516,17 @@ export async function runSession(
           changed.push(...r.added, ...r.updated);
         }
       }
-      if (changed.length) {
-        log(`skills updated from their repositories: ${changed.join(", ")}`);
-        pendingNotes.push(`Updated from their repositories: ${changed.map((n) => `skill:${n}`).join(", ")}.`);
+      const names = changed.map((n) => `skill:${n}`);
+      for (const r of (await updatePlugins({ dueMs: updateMs }).catch(() => null)) ?? []) {
+        if (r.error) log(`plugin update: ${r.name}: ${r.error}`);
+        for (const p of r.plugins) {
+          if (p.status === "failed") log(`plugin update: ${p.key}: ${p.detail}`);
+          if (p.status === "updated") names.push(`plugin ${p.key}`);
+        }
+      }
+      if (names.length) {
+        log(`updated from their repositories: ${names.join(", ")}`);
+        pendingNotes.push(`Updated from their repositories: ${names.join(", ")}.`);
         await refreshAndAnnounce();
       }
     } finally {

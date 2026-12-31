@@ -224,9 +224,9 @@ export type RouterConfig = {
   /**
    * Hours between checks for new commits to the repositories the router's own
    * skills came from (`autorouter skill add owner/repo`, or adopted from
-   * `npx skills`). A running `serve` checks in the background and brings a
-   * changed skill up to date. 0 turns the check off; `autorouter skill update`
-   * still works.
+   * `npx skills`) and its own plugins (`autorouter plugin install`). A running
+   * `serve` checks in the background and brings what changed up to date. 0 turns
+   * the check off; `autorouter skill update` and `plugin update` still work.
    */
   skillUpdateHours: number;
   /** Expose the add_server tool, letting the model register a server mid-session. */
