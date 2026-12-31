@@ -1135,16 +1135,18 @@ pre.night .dim {
 .steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(1.5rem, 3vw, 2.5rem);
+  column-gap: clamp(1.5rem, 3vw, 2.5rem);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* The steps share their rows, so every code box is as tall as the tallest one */
 .steps li {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
   padding-top: 2rem;
   border-top: 1px solid var(--rule-strong);
 }
@@ -1160,13 +1162,13 @@ pre.night .dim {
 }
 
 .steps p {
-  flex: 1;
   margin: 0.5rem 0 1.25rem;
   color: var(--muted);
 }
 
 .steps pre {
   font-size: 0.75rem;
+  white-space: pre-wrap;
 }
 
 /* Features: an index, read down two columns */
@@ -2252,6 +2254,20 @@ pre.night .dim {
   .feature-list,
   .compat-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .steps {
+    row-gap: clamp(1.5rem, 3vw, 2.5rem);
+  }
+
+  /* Stacked, there are no rows to share: each box is at least the last one's four lines */
+  .steps li {
+    display: block;
+    grid-row: auto;
+  }
+
+  .steps pre {
+    min-height: calc(4 * 1.75em + 2.2rem);
   }
 
   .compat-grid {
