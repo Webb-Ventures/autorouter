@@ -250,7 +250,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: plan-*
           path: plans
@@ -315,7 +315,7 @@ jobs:
       - uses: pulumi/actions@v7 # no command: installs the CLI
 
       - name: Fetch the plan the preview job produced
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: plan-${{ inputs.stack }}
           path: infra/pulumi
