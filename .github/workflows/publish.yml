@@ -116,7 +116,7 @@ jobs:
 
       # pnpm installs the CLI's dependencies alone: the site and the infrastructure are
       # separate workspace packages and take no part in a release.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -329,7 +329,7 @@ jobs:
             exit 1
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
