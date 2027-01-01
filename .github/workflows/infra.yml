@@ -212,7 +212,7 @@ jobs:
           openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in plan.json -out plan.json.enc \
             -pass env:PULUMI_CONFIG_PASSPHRASE
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: plan-${{ env.PULUMI_STACK }}
